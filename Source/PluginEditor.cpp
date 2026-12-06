@@ -85,8 +85,7 @@ namespace
         img = argb;
     }
 
-    // Eliminador inteligente de fondo para .jpg (soporta: Green Screen, Fondo Blanco,
-    // Gris oscuro liso y Cuadricula oscura tipo checkerboard, via flood-fill de bordes)
+    // Eliminador inteligente de fondo para .jpg (Green Screen, Fondo Blanco, Gris oscuro o Cuadricula)
     void removeSmartBackground (juce::Image& img, bool trimBottomBand = false)
     {
         if (! img.isValid()) return;
@@ -97,7 +96,6 @@ namespace
         const int h = argb.getHeight();
         if (w < 8 || h < 8) return;
 
-        // 1. Muestrea esquinas para detectar el tipo de fondo automaticamente
         int greenHits = 0, whiteHits = 0, darkHits = 0, totalSamples = 0;
         int darkMinLum = 255, darkMaxLum = 0;
         {
@@ -140,7 +138,6 @@ namespace
 
         if (totalSamples <= 0) return;
 
-        // Caso A: Fondo verde chroma
         if (greenHits * 2 >= totalSamples)
         {
             removeGreenScreen (img, trimBottomBand);
@@ -152,7 +149,6 @@ namespace
         if (! isWhiteBg && ! isDarkBg)
             return;
 
-        // Caso B (Blanco) o Caso C (Gris oscuro / Cuadricula oscura): Flood-fill desde los 4 bordes
         juce::Image::BitmapData bm (argb, juce::Image::BitmapData::readWrite);
         const size_t numPx = static_cast<size_t> (w) * static_cast<size_t> (h);
         std::vector<std::uint8_t> bgMask (numPx, 0);
@@ -213,7 +209,6 @@ namespace
             if (y + 1 < h) enqueueIfBg (x, y + 1);
         }
 
-        // En fondo blanco, tambien limpia huecos blancos cerrados dentro de bucles de cables
         if (isWhiteBg)
         {
             for (int y = 0; y < h; ++y)
@@ -234,7 +229,6 @@ namespace
             }
         }
 
-        // Aplica mascara + suavizado anti-halo de 1 px en el borde
         for (int y = 0; y < h; ++y)
         {
             for (int x = 0; x < w; ++x)
@@ -246,7 +240,6 @@ namespace
                     continue;
                 }
 
-                // Cuenta vecinos transparentes (borde de 1 px)
                 int bgNeighbors = 0;
                 if (x > 0     && bgMask[idx - 1] != 0) ++bgNeighbors;
                 if (x + 1 < w && bgMask[idx + 1] != 0) ++bgNeighbors;
@@ -289,7 +282,6 @@ namespace
         img = argb;
     }
 
-    // Aplica un tinte nocturno cian/frio a los atriles clasicos reciclados para Neon Alley (0% CPU en vivo)
     void applyCyberNightTint (juce::Image& img)
     {
         if (! img.isValid()) return;
@@ -322,7 +314,7 @@ namespace
 }
 
 //==============================================================================
-// Shared2077Assets (Decodifica, recorta fondos .jpg y cachea 1 sola vez en RAM)
+// Shared2077Assets
 //==============================================================================
 Shared2077Assets::Shared2077Assets()
 {
@@ -336,7 +328,6 @@ Shared2077Assets::Shared2077Assets()
             auto img = juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
             if (! img.isValid()) continue;
 
-            // Salas 2077
             if (resName.containsIgnoreCase ("underworld") || resName.containsIgnoreCase ("subway"))
             {
                 underworldImg = fitImageToMax (img, 1440, 720);
@@ -345,7 +336,6 @@ Shared2077Assets::Shared2077Assets()
             {
                 neonAlleyImg = fitImageToMax (img, 1440, 720);
             }
-            // 4 Microfonos colgantes industriales del Underworld Subway (.jpg o .png)
             else if (resName.containsIgnoreCase ("sub_core"))
             {
                 auto m = fitImageToMax (img, 420, 560); removeSmartBackground (m); subMicImgs[0] = m;
@@ -362,7 +352,6 @@ Shared2077Assets::Shared2077Assets()
             {
                 auto m = fitImageToMax (img, 420, 560); removeSmartBackground (m); subMicImgs[3] = m;
             }
-            // 5 Atriles clasicos reciclados para Neon Alley (con tinte nocturno automatico)
             else if (resName.containsIgnoreCase ("main_mono"))
             {
                 auto m = fitImageToMax (img, 460, 460); removeSmartBackground (m); applyCyberNightTint (m); alleyMicImgs[0] = m;
@@ -383,7 +372,6 @@ Shared2077Assets::Shared2077Assets()
             {
                 auto m = fitImageToMax (img, 460, 460); removeSmartBackground (m); applyCyberNightTint (m); alleyFarImgs[1] = m;
             }
-            // Fuentes opcionales
             else if (resName.containsIgnoreCase ("vocals"))
             {
                 auto s = fitImageToMax (img, 500, 500); removeSmartBackground (s); applyCyberNightTint (s); sourceImgs[0] = s;
@@ -445,7 +433,6 @@ const juce::Image& Shared2077Assets::getOrCreateKnobCapCache (int diameterPx)
                            R * 2.0f + spread * 0.25f, R * 2.0f + spread * 0.25f);
         }
 
-        // Falda exterior en titanio anodizado negro mate
         juce::ColourGradient skirt (juce::Colour (0xff2a3240), cx - R * 0.55f, cy - R * 0.55f,
                                     juce::Colour (0xff07090f), cx + R * 0.65f, cy + R * 0.65f, true);
         g.setGradientFill (skirt);
@@ -455,7 +442,6 @@ const juce::Image& Shared2077Assets::getOrCreateKnobCapCache (int diameterPx)
         g.drawEllipse (cx - R + 1.0f, cy - R + 1.0f, R * 2.0f - 2.0f, R * 2.0f - 2.0f, 1.5f);
     }
 
-    // Tapa central de acero oscuro cepillado con reflejo conico frio
     {
         juce::Image::BitmapData bm (img, juce::Image::BitmapData::readWrite);
         const int x0 = std::max (0, static_cast<int> (std::floor (cx - capR - 2.0f)));
@@ -586,13 +572,11 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
 
     juce::Rectangle<int> bounds (0, 0, w, h);
 
-    // Chasis Dark Cyberpunk Anodizado con resplandor sutil cian/magenta
     juce::ColourGradient bg (juce::Colour (0xff101521), 0.0f, 0.0f,
                              juce::Colour (0xff07090f), 0.0f, static_cast<float> (h), false);
     g.setGradientFill (bg);
     g.fillRect (bounds);
 
-    // Rieles laterales industriales con tira LED neón
     auto drawCyberRail = [&] (juce::Rectangle<int> r, bool isLeft)
     {
         juce::ColourGradient metal (juce::Colour (0xff182030), static_cast<float> (r.getX()), 0.0f,
@@ -606,19 +590,16 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
     drawCyberRail (bounds.removeFromLeft (18), true);
     drawCyberRail (bounds.removeFromRight (18), false);
 
-    // Header
     auto header = bounds.removeFromTop (68);
     g.setColour (juce::Colour (0xff080b12).withAlpha (0.94f));
     g.fillRect (header);
     g.setColour (juce::Colour (0xff2cf5ff).withAlpha (0.48f));
     g.drawHorizontalLine (header.getBottom() - 1, static_cast<float> (header.getX()), static_cast<float> (header.getRight()));
 
-    // Logo Tipografico Cyberpunk SHANGRI-LAB 2077
     g.setColour (juce::Colour (0xffeef9ff));
     g.setFont (juce::Font (juce::FontOptions (22.0f).withStyle ("Bold")));
     g.drawText ("SHANGRI-LAB", juce::Rectangle<int> (header.getX() + 16, header.getY() + 10, 175, 28), juce::Justification::centredLeft);
 
-    // Resplandor neon "2077"
     g.setColour (juce::Colour (0xffff3bd4).withAlpha (0.35f));
     g.setFont (juce::Font (juce::FontOptions (25.0f).withStyle ("Bold")));
     g.drawText ("2077", juce::Rectangle<int> (header.getX() + 189, header.getY() + 9, 95, 30), juce::Justification::centredLeft);
@@ -632,7 +613,6 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
                 juce::Rectangle<int> (header.getX() + 16, header.getY() + 45, 362, 14),
                 juce::Justification::centredLeft);
 
-    // Preset Bar
     auto presetBar = bounds.removeFromTop (32);
     g.setColour (juce::Colour (0xff0c111b));
     g.fillRect (presetBar);
@@ -646,7 +626,6 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
         g.setColour (accent.withAlpha (0.45f));
         g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.15f);
 
-        // Micro tornillos / LEDs de esquina
         g.setColour (accent.withAlpha (0.78f));
         g.fillEllipse (static_cast<float> (r.getX() + 7),      static_cast<float> (r.getY() + 7), 4.5f, 4.5f);
         g.fillEllipse (static_cast<float> (r.getRight() - 12), static_cast<float> (r.getY() + 7), 4.5f, 4.5f);
@@ -667,7 +646,8 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
     {
         drawPanel ({ 24,   108, 256, 450 }, "CYBER FX & DRIVE",          cMagenta);
         drawPanel ({ 292,  108, 656, 450 }, "CYBER 3D STAGE",            cCyan);
-        drawPanel ({ 960,  108, 276, 450 }, "GLITCH DELAY & SHIMMER",    cMagenta);
+        // Titulo compacto para dejar aire limpio antes del boton SYNC
+        drawPanel ({ 960,  108, 276, 450 }, "GLITCH & SHIMMER",          cMagenta);
         drawPanel ({ 24,   568, 576, 208 }, "LO-FI GRAPHIC EQ",          cCyan);
         drawPanel ({ 612,  568, 476, 208 }, "CYBER DYNAMICS & PARALLEL", cMagenta);
         drawPanel ({ 1100, 568, 136, 208 }, "MASTER",                    cCyan);
@@ -743,7 +723,6 @@ void Cyber2077LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, in
     const float cy = bounds.getCentreY();
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
-    // Arco de progreso neon exterior
     const float arcR = radius + 4.0f;
     juce::Path bgArc;
     bgArc.addCentredArc (cx, cy, arcR, arcR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
@@ -788,17 +767,14 @@ void Cyber2077LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, in
     const float botY = static_cast<float> (y + height) - 6.0f;
     const float midY = 0.5f * (topY + botY);
 
-    // Riel oscuro
     g.setColour (juce::Colour (0xff070a10));
     g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, botY - topY, 2.5f);
     g.setColour (juce::Colour (0xff213147));
     g.drawRoundedRectangle (cx - trackW * 0.5f, topY, trackW, botY - topY, 2.5f, 0.9f);
 
-    // Linea central 0 dB
     g.setColour (juce::Colour (0xff56728c));
     g.drawHorizontalLine (static_cast<int> (std::round (midY)), cx - 11.0f, cx + 11.0f);
 
-    // Relleno neon desde el centro (0 dB): cian para boost (+), magenta para cut (-)
     const float clampedPos = std::clamp (sliderPos, topY, botY);
     const bool isBoost = (clampedPos <= midY);
     const juce::Colour neon = isBoost ? juce::Colour (0xff2cf5ff) : juce::Colour (0xffff3bd4);
@@ -812,7 +788,6 @@ void Cyber2077LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, in
         g.fillRoundedRectangle (cx - trackW * 0.5f, fillTop, trackW, fillH, 2.0f);
     }
 
-    // Tapa del fader
     const float thumbW = 18.0f;
     const float thumbH = 10.0f;
     juce::Rectangle<float> thumb (cx - thumbW * 0.5f, clampedPos - thumbH * 0.5f, thumbW, thumbH);
@@ -942,7 +917,7 @@ void CyberVuMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// Cyber4MicStagePad (Neon Alley con FLIP 180° arriba + Underworld con Rieles!)
+// Cyber4MicStagePad v1.1
 //==============================================================================
 Cyber4MicStagePad::Cyber4MicStagePad (ShangriLab2077Processor& proc)
     : processor (proc), apvts (proc.apvts)
@@ -984,7 +959,6 @@ bool Cyber4MicStagePad::isStandFlipped (int idx) const noexcept
 bool Cyber4MicStagePad::isStandOnCeiling (int idx) const noexcept
 {
     const bool underworld = (static_cast<int> (loadP (pRoom)) != 0);
-    // En Underworld TODOS cuelgan del techo en rieles; en Neon Alley solo los FLIP suben al techo boca abajo!
     return underworld || isStandFlipped (idx);
 }
 
@@ -1100,19 +1074,19 @@ juce::Point<float> Cyber4MicStagePad::getStandAnchorPos (int idx, juce::Rectangl
     const auto i = static_cast<size_t> (std::clamp (idx, 0, 3));
     const float mx = loadP (pMicX[i]);
     const float my = loadP (pMicY[i]);
+    const bool underworld = (static_cast<int> (loadP (pRoom)) != 0);
 
     if (isStandOnCeiling (idx))
     {
-        // Trapezoide invertido en el techo: my=0 cerca del horizonte/centro (fondo), my=1 primer plano arriba
-        const float yBack  = area.getY() + area.getHeight() * 0.36f;
-        const float yFront = area.getY() + 26.0f;
+        // En Subway deja margen superior de 42px para que la etiqueta viva limpia ARRIBA del riel!
+        const float yBack  = area.getY() + area.getHeight() * (underworld ? 0.38f : 0.36f);
+        const float yFront = area.getY() + (underworld ? 42.0f : 26.0f);
         const float sy     = juce::jmap (my, 0.0f, 1.0f, yBack, yFront);
         const float halfW  = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * 0.22f, area.getWidth() * 0.44f);
         return { area.getCentreX() + mx * halfW, sy };
     }
 
-    // Trapezoide de piso (Neon Alley normal): my=0 cerca del horizonte/fuente, my=1 primer plano abajo
-    const float yTop  = area.getY() + area.getHeight() * 0.64f;
+    const float yTop  = area.getY() + area.getHeight() * 0.65f;
     const float yBot  = area.getBottom() - 12.0f;
     const float sy    = juce::jmap (my, 0.0f, 1.0f, yTop, yBot);
     const float halfW = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * 0.22f, area.getWidth() * 0.44f);
@@ -1129,7 +1103,7 @@ float Cyber4MicStagePad::getStandVisualHeight (int idx, float scale) const
 {
     const bool underworld = (static_cast<int> (loadP (pRoom)) != 0);
     static constexpr std::array<float, 4> alleyBaseH  { 112.0f, 134.0f, 140.0f, 140.0f };
-    static constexpr std::array<float, 4> subwayBaseH {  92.0f, 108.0f, 104.0f, 104.0f };
+    static constexpr std::array<float, 4> subwayBaseH {  90.0f, 106.0f, 102.0f, 102.0f };
     const auto uIdx = static_cast<size_t> (std::clamp (idx, 0, 3));
     const float baseH = underworld ? subwayBaseH[uIdx] : alleyBaseH[uIdx];
     const float padFactor = std::clamp (static_cast<float> (getHeight()) / 350.0f, 0.86f, 1.46f);
@@ -1138,15 +1112,22 @@ float Cyber4MicStagePad::getStandVisualHeight (int idx, float scale) const
 
 juce::Rectangle<float> Cyber4MicStagePad::getStandTagRect (int idx, juce::Rectangle<float> area) const
 {
+    const bool underworld = (static_cast<int> (loadP (pRoom)) != 0);
     const auto anchor = getStandAnchorPos (idx, area);
     const float sc    = getStandScale (idx);
     const float vh    = getStandVisualHeight (idx, sc);
     const float tagW  = 88.0f;
 
+    if (underworld)
+    {
+        // En Underworld Subway: etiquetas ARRIBA del riel/carrito para despejar la fuente y el tunel!
+        const float tagY = std::max (area.getY() + 25.0f, anchor.y - 16.5f);
+        return { anchor.x - tagW * 0.5f, tagY, tagW, 15.0f };
+    }
+
     if (isStandOnCeiling (idx))
     {
-        const float drop = (static_cast<int> (loadP (pRoom)) != 0 && isStandFlipped (idx)) ? (12.0f * sc) : 0.0f;
-        const float tagY = std::min (area.getBottom() - 22.0f, anchor.y + vh + drop + 4.0f);
+        const float tagY = std::min (area.getBottom() - 22.0f, anchor.y + vh + 4.0f);
         return { anchor.x - tagW * 0.5f, tagY, tagW, 15.0f };
     }
 
@@ -1228,8 +1209,8 @@ void Cyber4MicStagePad::drawHangingMicFallback (juce::Graphics& g, juce::Point<f
 
 void Cyber4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float> area, int roomIdx) const
 {
-    const float w = std::min (288.0f, area.getWidth() * 0.46f);
-    const float h = 148.0f;
+    const float w = std::min (298.0f, area.getWidth() * 0.48f);
+    const float h = 156.0f;
     juce::Rectangle<float> card (area.getRight() - w - 10.0f, area.getY() + 30.0f, w, h);
 
     g.setColour (juce::Colour (0xff0a0f18).withAlpha (0.94f));
@@ -1244,10 +1225,10 @@ void Cyber4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<floa
                 inner.removeFromTop (15.0f), juce::Justification::centredLeft);
 
     const juce::String body =
-        "1. FLIP [F] on Stand 2: Flips upside down into -1 OCT SUB mode (Normal = +1 OCT / +5TH / DETUNE).\n"
-        "2. FLIP [F] on Stands 3+4: Switches Far Mics into live REVERSE grains (Y = grain size, X = pan).\n"
-        "3. FREEZE: Locks the SIMD FDN tail into an infinite pad while you play/sing dry on top.\n"
-        "4. CYBER FX 'Wet Only': Bitcrushes & warbles only the ambience while keeping Core 100% clean.";
+        "1. Stand 2: DETUNE / CYBER CHORUS / CYBER SLAP — press [F] to FLIP into Mono-Safe -1 OCT SUB.\n"
+        "2. FAR L/R: 4-Layer Anti-Comb MicroShift widens mono tracks; turn off LINK 3+4 for asymmetric Haas!\n"
+        "3. FLIP [F] on Stands 3+4: Live REVERSE grains (Y = grain size, X = pan, stereo asymmetric).\n"
+        "4. Rack Right: Try 'Octave Shimmer Delay' + FREEZE for lush harmonic echoes.";
 
     g.setColour (juce::Colour (0xffd5eaf5));
     g.setFont (juce::Font (juce::FontOptions (8.6f)));
@@ -1296,18 +1277,35 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
 
     const float stageAlpha = roomIsOn ? 1.0f : 0.35f;
 
-    // Fuente sonora centrada en el punto de fuga
+    // Fuente sonora con proporciones fidedignas y Guitar Stereo apoyado en el asfalto!
     const float srcFloorX = area.getCentreX();
-    const float srcFloorY = area.getY() + area.getHeight() * (underworld ? 0.67f : 0.64f);
+    const bool isCabinetSource = (sourceIdx >= 4);
+    const float floorRatio = underworld
+        ? (isCabinetSource ? 0.675f : 0.680f)
+        : (isCabinetSource ? 0.665f : 0.660f);
+    const float srcFloorY = area.getY() + area.getHeight() * floorRatio;
+    const float roomScale = underworld ? 0.88f : 0.96f;
+
     const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
     const auto& srcImg = assets->sourceImgs[sIdx];
     if (srcImg.isValid())
     {
-        const float drawH  = area.getHeight() * 0.25f;
+        // Amplis de guitarra mas compactos y creibles; Guitar Stereo compensado 16.5% para no flotar
+        static constexpr std::array<float, 7> srcHeightRatios { 0.27f, 0.28f, 0.28f, 0.24f, 0.145f, 0.195f, 0.225f };
+        const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
         const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
         const float drawW  = drawH * aspect;
-        g.setOpacity (stageAlpha * 0.85f);
-        g.drawImage (srcImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + 8.0f, drawW, drawH),
+
+        const float shadowW = std::clamp (drawW * 0.95f, 52.0f, 138.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.50f * stageAlpha));
+        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - 4.5f, shadowW, 11.0f);
+
+        float yNudge = isCabinetSource ? 5.0f : 7.0f;
+        if (sourceIdx == 5)
+            yNudge += drawH * 0.165f;
+
+        g.setOpacity (stageAlpha * 0.90f);
+        g.drawImage (srcImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
                      juce::RectanglePlacement::stretchToFit);
         g.setOpacity (1.0f);
     }
@@ -1322,7 +1320,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
         g.drawDashedLine (juce::Line<float> (p3, p4), dash, 2, 1.3f);
     }
 
-    // Ordenar de fondo (my pequeno) a primer plano (my grande)
     std::array<int, 4> order { 0, 1, 2, 3 };
     std::sort (order.begin(), order.end(), [this] (int a, int b)
     {
@@ -1356,7 +1353,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
 
         if (underworld)
         {
-            // RIEL METALICO DINAMICO EN EL TECHO DEL SUBWAY a la profundidad Y exacta del carrito!
             const float railHalfW = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * 0.28f, area.getWidth() * 0.50f);
             const float railX0 = area.getCentreX() - railHalfW;
             const float railX1 = area.getCentreX() + railHalfW;
@@ -1367,7 +1363,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
             g.setColour (col.withAlpha ((flipped ? 0.72f : 0.34f) * stageAlpha));
             g.drawLine (railX0, railY + 1.5f * sc, railX1, railY + 1.5f * sc, 1.3f);
 
-            // En FLIP dentro del Subway: baja ligeramente por el cable + haz vertical magenta hacia las vias!
             const float dropY = flipped ? (12.0f * sc) : 0.0f;
             if (flipped)
             {
@@ -1377,7 +1372,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
                 g.drawLine (anchor.x, railY, anchor.x, anchor.y + dropY + 4.0f, 1.8f);
             }
 
-            // Halo neon en el punto de anclaje del riel
             const float haloRx = (active ? 22.0f : 16.0f) * sc;
             const float haloRy = (active ? 6.0f  : 4.5f)  * sc;
             g.setColour (col.withAlpha ((active ? 0.36f : 0.18f) * stageAlpha));
@@ -1400,7 +1394,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
         }
         else
         {
-            // SURFACE (NEON ALLEY): Atriles clasicos en el piso, y en FLIP giran 180° boca abajo arriba!
             const float haloRx = (active ? 24.0f : 18.0f) * sc;
             const float haloRy = (active ? 7.5f  : 5.2f)  * sc;
 
@@ -1430,7 +1423,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
 
                 if (onCeiling)
                 {
-                    // FLIP LITERAL 180° BOCA ABAJO EN EL TECHO!
                     juce::Rectangle<float> dest (anchor.x - drawW * 0.5f, anchor.y - 3.0f * sc, drawW, vh);
                     g.saveState();
                     g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::pi, dest.getCentreX(), dest.getCentreY()));
@@ -1453,12 +1445,11 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
             }
         }
 
-        // Etiqueta flotante del atril
         juce::String tag;
         if (idx == 0)
             tag = mainStereo ? "1:CORE XY" : "1:CORE";
         else if (idx == 1)
-            tag = flipped ? "2:-1 OCT" : (harmMode == 0 ? "2:+1 OCT" : (harmMode == 1 ? "2:+5TH" : "2:DETUNE"));
+            tag = flipped ? "2:-1 OCT" : (harmMode == 0 ? "2:DETUNE" : (harmMode == 1 ? "2:CHORUS" : "2:SLAP"));
         else if (idx == 2)
             tag = flipped ? "3:REV L" : "3:FAR L";
         else
@@ -1473,11 +1464,10 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
         g.drawText (tag, tagRect.toNearestInt(), juce::Justification::centred);
     }
 
-    // Banner FREEZE cuando esta activo
     if (freezeOn && roomIsOn)
     {
-        juce::Rectangle<float> frzBadge (area.getCentreX() - 78.0f, area.getY() + 30.0f, 156.0f, 18.0f);
-        g.setColour (juce::Colour (0xffff3bd4).withAlpha (0.24f));
+        juce::Rectangle<float> frzBadge (area.getCentreX() - 78.0f, area.getBottom() - 28.0f, 156.0f, 18.0f);
+        g.setColour (juce::Colour (0xffff3bd4).withAlpha (0.26f));
         g.fillRoundedRectangle (frzBadge, 4.0f);
         g.setColour (juce::Colour (0xffff3bd4));
         g.drawRoundedRectangle (frzBadge, 4.0f, 1.3f);
@@ -1491,7 +1481,6 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
 
     g.restoreState();
 
-    // Borde del Stage + Barra superior HUD
     g.setColour ((roomIsOn && freezeOn) ? juce::Colour (0xffff3bd4)
                                         : (roomIsOn ? juce::Colour (0xff2cf5ff).withAlpha (0.72f) : juce::Colour (0xff2d3c4f)));
     g.drawRoundedRectangle (area, 6.0f, (roomIsOn && freezeOn) ? 2.0f : 1.4f);
@@ -1514,7 +1503,7 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
     else
     {
         g.setColour (phaseOk ? juce::Colour (0xff2cf5ff) : juce::Colour (0xffff3bd4));
-        g.drawText (phaseOk ? "[OK] PHASE LOCKED" : "[!] FREE DELAY", topBar, juce::Justification::centredRight);
+        g.drawText (phaseOk ? "[OK] PHASE LOCKED" : "[!] FREE DELAY (ANTI-COMB)", topBar, juce::Justification::centredRight);
     }
 }
 
@@ -1591,16 +1580,17 @@ void Cyber4MicStagePad::mouseUp (const juce::MouseEvent& e)
 
 void Cyber4MicStagePad::updateStandFromAnchorPoint (int idx, juce::Point<float> targetAnchor, juce::Rectangle<float> area)
 {
+    const bool underworld = (static_cast<int> (loadP (pRoom)) != 0);
     float normY = 0.5f;
     if (isStandOnCeiling (idx))
     {
-        const float yBack  = area.getY() + area.getHeight() * 0.36f;
-        const float yFront = area.getY() + 26.0f;
+        const float yBack  = area.getY() + area.getHeight() * (underworld ? 0.38f : 0.36f);
+        const float yFront = area.getY() + (underworld ? 42.0f : 26.0f);
         normY = juce::jlimit (0.0f, 1.0f, (yBack - targetAnchor.y) / std::max (1.0f, yBack - yFront));
     }
     else
     {
-        const float yTop = area.getY() + area.getHeight() * 0.64f;
+        const float yTop = area.getY() + area.getHeight() * 0.65f;
         const float yBot = area.getBottom() - 12.0f;
         normY = juce::jlimit (0.0f, 1.0f, (targetAnchor.y - yTop) / std::max (1.0f, yBot - yTop));
     }
@@ -1625,7 +1615,7 @@ void Cyber4MicStagePad::updateStandFromAnchorPoint (int idx, juce::Point<float> 
 }
 
 //==============================================================================
-// ShangriLab2077Editor
+// ShangriLab2077Editor v1.1
 //==============================================================================
 ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     : AudioProcessorEditor (&p), audioProcessor (p), vuMeter (p), roomPad (p)
@@ -1654,14 +1644,15 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
         "02. Dark Trap Vocal (-1 OCT FLIP)",
         "03. Reverse Swells Vocal (FAR FLIP)",
         "04. Underworld Subway - Infinite Pad",
-        "05. Crystallizer Synthwave Lead",
-        "06. Discord Detune Chorus Vocal",
-        "07. Industrial Subway Drums",
-        "08. Lo-Fi Cassette Broken Radio",
-        "09. 12-Bit SP Sampler Grit",
-        "10. Cyberpunk Shoegaze Guitar",
-        "11. 808 Sub Growl & Wavefolder",
-        "12. FX Bus - 100% Wet Shimmer Reverse"
+        "05. Asymmetric MicroShift Wide (L/R Balanced)",
+        "06. Octave Shimmer Delay - Cinematic Lead",
+        "07. Cyber Slap & Chorus Vocal",
+        "08. Industrial Subway Drums (VCA Smash)",
+        "09. Gated Subway Drums (Gate / Slicer)",
+        "10. Lo-Fi VHS Warble & Broken Radio",
+        "11. 12-Bit SP Sampler Grit",
+        "12. Cyberpunk Shoegaze Guitar",
+        "13. FX Bus - 100% Wet Octave Shimmer"
     }, 1);
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
     presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
@@ -1730,11 +1721,11 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setupSolo (solo4Btn, 3);
 
     mic2FlipBtn.setClickingTogglesState (true);
-    mic2FlipBtn.setTooltip ("FLIP Stand 2 upside down -> -1 OCT Sub Octaver");
+    mic2FlipBtn.setTooltip ("FLIP Stand 2 upside down -> Mono-Safe -1 OCT Sub Octaver");
     addAndMakeVisible (mic2FlipBtn);
 
     farFlipBtn.setClickingTogglesState (true);
-    farFlipBtn.setTooltip ("FLIP Stands 3+4 upside down -> Live REVERSE Grains (Y = window size)");
+    farFlipBtn.setTooltip ("FLIP Stands 3+4 upside down -> Stereo Asymmetric REVERSE Grains");
     addAndMakeVisible (farFlipBtn);
 
     addAndMakeVisible (phaseAlignBtn);
@@ -1775,9 +1766,9 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setupCombo (fxRouteBox,   { "Pre-Stage", "Post-Stage", "Wet Only" }, fxRouteLbl, "FX ROUTE");
     setupCombo (sourceBox,    { "Vocals", "Drums", "Synth / Keys", "Cyber Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub" }, sourceLbl, "STAGE SOURCE");
     setupCombo (roomBox,      { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, roomLbl, "DIMENSION");
-    setupCombo (harmModeBox,  { "+1 OCT Shimmer", "+5TH Cyber", "DETUNE (Discord)" }, harmModeLbl, "STAND 2 HARM");
+    setupCombo (harmModeBox,  { "DETUNE (Discord)", "CYBER CHORUS", "CYBER SLAP" }, harmModeLbl, "STAND 2 MODE");
     setupCombo (driveModeBox, { "Wavefolder", "Industrial Fuzz", "Dark VHS Tape" }, driveModeLbl, "DRIVE CIRCUIT");
-    setupCombo (chamberBox,   { "Reverse Sync Delay", "Crystallizer (+1Oct/+5th)", "Dark Shimmer Hall", "Metallic Slap / Tunnel", "Custom WAV IR" }, chamberLbl, "GLITCH / SHIMMER");
+    setupCombo (chamberBox,   { "Reverse Sync Delay", "Octave Shimmer Delay", "Dark Shimmer Hall", "Metallic Slap / Tunnel", "Custom WAV IR" }, chamberLbl, "GLITCH / SHIMMER");
     setupCombo (eqModeBox,    { "Clean 2077", "Cassette", "12-Bit DAC", "Broken Radio" }, eqModeLbl, "LO-FI FLAVOR");
     setupCombo (compBox,      { "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer" }, compLbl, "DYN ENGINE");
     setupCombo (parRouteBox,  { "All Bus", "Stage Mics" }, parRouteLbl, "PAR ROUTE");
@@ -1983,7 +1974,7 @@ void ShangriLab2077Editor::timerCallback()
         updateFlipButtonsUI();
 
     const bool syncOn = pDelaySync != nullptr && pDelaySync->load (std::memory_order_relaxed) >= 0.5f;
-    const int chType  = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 2;
+    const int chType  = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
     if (syncOn != lastDelaySync || chType != lastChamberType)
         updateDelayTimeFormatting();
 
@@ -2014,7 +2005,7 @@ void ShangriLab2077Editor::updateFlipButtonsUI()
 void ShangriLab2077Editor::updateDelayTimeFormatting()
 {
     lastDelaySync   = pDelaySync != nullptr && pDelaySync->load (std::memory_order_relaxed) >= 0.5f;
-    lastChamberType = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 2;
+    lastChamberType = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
 
     const bool syncedNoteMode = lastDelaySync && (lastChamberType == 0 || lastChamberType == 1 || lastChamberType == 3);
     chPreLbl.setText (syncedNoteMode ? "SYNC NOTE" : (lastChamberType == 2 ? "PRE-DELAY" : "TIME (ms)"),
@@ -2106,130 +2097,140 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
     audioProcessor.setSoloMask (0);
     updateSoloButtonsUI();
 
-    // Reset limpio de base
+    const bool keepLinked = (idx != 4); // Preset 05 desactiva LINK 3+4 para balance asimetrico L/R
+    link34Btn.setToggleState (keepLinked, juce::dontSendNotification);
+    roomPad.setLinkFar (keepLinked);
+
     setParam ("mode", 1.0f);         setParam ("chainOrder", 0.0f);
     setParam ("phaseAlign", 1.0f);   setParam ("phaseInvert", 0.0f);
-    setParam ("cyberFxOn", 0.0f);    setParam ("cyberFxRoute", 2.0f);
-    setParam ("bitcrushAmt", 0.22f); setParam ("warbleAmt", 0.25f);
+    setParam ("cyberFxOn", 1.0f);    setParam ("cyberFxRoute", 1.0f);
+    setParam ("bitcrushAmt", 0.00f); setParam ("warbleAmt", 0.00f);
     setParam ("source", 0.0f);       setParam ("room", 0.0f);
     setParam ("mic2HarmMode", 0.0f); setParam ("driveMode", 2.0f);
-    setParam ("driveAmount", 0.18f); setParam ("inputGain", 0.0f);
+    setParam ("driveAmount", 0.22f); setParam ("inputGain", 0.0f);
     setParam ("roomOn", 1.0f);       setParam ("freezeOn", 0.0f);
     setParam ("roomDeMud", 1.0f);    setParam ("mainStereo", 0.0f);
     setParam ("mic2Flipped", 0.0f);  setParam ("farFlipped", 0.0f);
     setParam ("pairSpread", 1.0f);   setParam ("roomAirTail", 0.48f);
     setParam ("chamberOn", 1.0f);    setParam ("delaySync", 1.0f);
-    setParam ("chamberType", 2.0f);  setParam ("chamberMix", 0.20f);
+    setParam ("chamberType", 1.0f);  setParam ("chamberMix", 0.22f);
     setParam ("chamberDecay", 0.56f);setParam ("chamberPreDelay", 250.0f);
     setParam ("chamberWidth", 1.15f);
     setParam ("eqOn", 1.0f);         setParam ("eqMode", 1.0f);
     setParam ("eqHpf", 80.0f);       setParam ("eqLpf", 20000.0f);
     setEq6   (0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     setParam ("compOn", 1.0f);       setParam ("compType", 0.0f);
-    setParam ("compThresh", -16.0f); setParam ("compMix", 0.35f);
+    setParam ("compThresh", -18.0f); setParam ("compMix", 0.45f);
     setParam ("compScLink", 1.0f);   setParam ("compScFilter", 0.0f);
     setParam ("parCompOn", 0.0f);    setParam ("parCompAmt", 0.35f);
     setParam ("parCompRoute", 1.0f); setParam ("outputGain", 0.0f);
 
     switch (idx)
     {
-        case 0: // Neon Alley - Cyber Lead Vocal
-            setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.42f, 0.22f, -0.62f, 0.65f, 0.26f, 0.62f, 0.65f, 0.26f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.14f); setParam ("warbleAmt", 0.22f);
-            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.22f); setParam ("chamberDecay", 0.55f);
+        case 0: // 01. Neon Alley - Cyber Lead Vocal
+            setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.42f, 0.28f, -0.62f, 0.65f, 0.32f, 0.62f, 0.65f, 0.32f);
+            setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.08f); setParam ("warbleAmt", 0.18f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.22f); setParam ("chamberDecay", 0.54f);
             setEq6 (0.0f, -1.2f, 0.5f, 1.8f, 2.0f, 2.5f);
             break;
 
-        case 1: // Dark Trap Vocal (-1 OCT FLIP)
+        case 1: // 02. Dark Trap Vocal (-1 OCT FLIP)
             setParam ("room", 1.0f); setParam ("mic2Flipped", 1.0f);
-            setMics (0.0f, 0.12f, 1.0f, 0.0f, 0.35f, 0.44f, -0.65f, 0.72f, 0.24f, 0.65f, 0.72f, 0.24f);
-            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.24f);
+            setMics (0.0f, 0.12f, 1.0f, 0.0f, 0.35f, 0.48f, -0.65f, 0.72f, 0.28f, 0.65f, 0.72f, 0.28f);
+            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.26f);
             setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.26f); setParam ("chamberDecay", 0.66f);
             setEq6 (1.5f, -1.5f, 0.0f, 2.2f, 1.5f, 1.0f);
             break;
 
-        case 2: // Reverse Swells Vocal (FAR FLIP)
+        case 2: // 03. Reverse Swells Vocal (FAR FLIP)
             setParam ("farFlipped", 1.0f); setParam ("delaySync", 1.0f);
-            setMics (0.0f, 0.15f, 1.0f, 0.0f, 0.50f, 0.16f, -0.78f, 0.78f, 0.48f, 0.78f, 0.52f, 0.48f);
+            setMics (0.0f, 0.15f, 1.0f, 0.0f, 0.50f, 0.20f, -0.78f, 0.78f, 0.50f, 0.78f, 0.52f, 0.50f);
             setParam ("chamberType", 0.0f); setParam ("chamberMix", 0.28f); setParam ("chamberDecay", 0.62f); setParam ("chamberPreDelay", 260.0f);
             setEq6 (0.0f, -1.0f, 0.0f, 1.5f, 2.2f, 3.0f);
             break;
 
-        case 3: // Underworld Subway - Infinite Pad
+        case 3: // 04. Underworld Subway - Infinite Pad
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("mic2HarmMode", 0.0f); setParam ("farFlipped", 1.0f); setParam ("roomAirTail", 0.78f);
-            setMics (0.0f, 0.30f, 0.80f, 0.0f, 0.60f, 0.42f, -0.82f, 0.85f, 0.52f, 0.82f, 0.85f, 0.52f);
+            setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f); setParam ("roomAirTail", 0.78f);
+            setMics (0.0f, 0.30f, 0.80f, 0.0f, 0.60f, 0.46f, -0.82f, 0.85f, 0.52f, 0.82f, 0.85f, 0.52f);
             setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.44f); setParam ("chamberDecay", 0.88f);
             setParam ("eqHpf", 40.0f); setEq6 (2.0f, 0.0f, -1.0f, 1.0f, 2.0f, 3.5f);
             break;
 
-        case 4: // Crystallizer Synthwave Lead
-            setParam ("source", 2.0f); setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f);
-            setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.52f, 0.34f, -0.70f, 0.72f, 0.30f, 0.70f, 0.72f, 0.30f);
-            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.26f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.34f); setParam ("chamberDecay", 0.68f); setParam ("chamberPreDelay", 210.0f);
-            setParam ("eqHpf", 55.0f); setEq6 (0.0f, 0.0f, 1.0f, 2.0f, 2.5f, 2.0f);
+        case 4: // 05. Asymmetric MicroShift Wide (L/R Balanced — FAR L mas cerca/bajo, FAR R mas lejos/alto!)
+            setParam ("phaseAlign", 0.0f); // FREE DELAY fisico + blindaje Anti-Comb-Filtering 4 capas
+            setParam ("mic2HarmMode", 1.0f); setParam ("pairSpread", 1.15f); setParam ("roomAirTail", 0.52f);
+            setMics (0.0f, 0.14f, 0.96f, 0.0f, 0.42f, 0.18f, -0.68f, 0.28f, 0.48f, 0.76f, 0.64f, 0.74f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.48f);
+            setEq6 (0.0f, -0.8f, 0.4f, 1.5f, 2.2f, 2.4f);
             break;
 
-        case 5: // Discord Detune Chorus Vocal
-            setParam ("mic2HarmMode", 2.0f); setParam ("pairSpread", 1.38f);
-            setMics (0.0f, 0.14f, 0.95f, 0.0f, 0.40f, 0.54f, -0.80f, 0.62f, 0.25f, 0.80f, 0.62f, 0.25f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.0f); setParam ("warbleAmt", 0.36f);
+        case 5: // 06. Octave Shimmer Delay - Cinematic Lead
+            setParam ("source", 2.0f); setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f);
+            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.48f, 0.36f, -0.70f, 0.70f, 0.30f, 0.70f, 0.70f, 0.30f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.28f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.38f); setParam ("chamberDecay", 0.68f); setParam ("chamberPreDelay", 260.0f);
+            setParam ("eqHpf", 55.0f); setEq6 (0.0f, 0.0f, 0.8f, 1.8f, 2.4f, 2.2f);
+            break;
+
+        case 6: // 07. Cyber Slap & Chorus Vocal
+            setParam ("mic2HarmMode", 2.0f); setParam ("pairSpread", 1.25f);
+            setMics (0.0f, 0.14f, 0.95f, 0.0f, 0.46f, 0.52f, -0.78f, 0.60f, 0.30f, 0.78f, 0.60f, 0.30f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.34f);
             setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.42f);
             break;
 
-        case 6: // Industrial Subway Drums
+        case 7: // 08. Industrial Subway Drums (VCA Smash)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f);
             setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 0.0f);
-            setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.38f, 0.0f, -0.78f, 0.80f, 0.58f, 0.78f, 0.80f, 0.58f);
+            setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.38f, 0.0f, -0.78f, 0.80f, 0.60f, 0.78f, 0.80f, 0.60f);
             setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.34f);
             setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.48f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.65f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -22.0f); setParam ("compMix", 0.78f);
             setParam ("parCompOn", 1.0f); setParam ("parCompAmt", 0.48f);
             setParam ("eqHpf", 30.0f); setEq6 (2.5f, -1.0f, 1.2f, 2.0f, 1.5f, 1.0f);
             break;
 
-        case 7: // Lo-Fi Cassette Broken Radio
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.28f); setParam ("warbleAmt", 0.52f);
-            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.42f);
-            setMics (0.0f, 0.22f, 1.0f, 0.0f, 0.45f, 0.0f, -0.55f, 0.68f, 0.28f, 0.55f, 0.68f, 0.28f);
-            setParam ("eqMode", 3.0f); setParam ("eqHpf", 380.0f); setParam ("eqLpf", 3400.0f);
+        case 8: // 09. Gated Subway Drums (Gate / Slicer)
+            setParam ("chainOrder", 4.0f); setParam ("source", 1.0f); setParam ("room", 1.0f);
+            setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 0.0f); setParam ("roomAirTail", 0.75f);
+            setMics (0.0f, 0.18f, 0.90f, 0.0f, 0.40f, 0.0f, -0.82f, 0.85f, 0.78f, 0.82f, 0.85f, 0.78f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.34f); setParam ("chamberDecay", 0.78f);
+            setParam ("compType", 2.0f); setParam ("compThresh", -24.0f); setParam ("compMix", 0.95f);
+            setParam ("eqHpf", 32.0f); setEq6 (2.0f, -1.2f, 0.8f, 2.4f, 1.8f, 1.2f);
+            break;
+
+        case 9: // 10. Lo-Fi VHS Warble & Broken Radio
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.26f); setParam ("warbleAmt", 0.44f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.58f);
+            setMics (0.0f, 0.20f, 1.0f, 0.0f, 0.45f, 0.0f, -0.55f, 0.68f, 0.28f, 0.55f, 0.68f, 0.28f);
+            setParam ("eqMode", 3.0f); setParam ("eqHpf", 360.0f); setParam ("eqLpf", 3800.0f);
             setEq6 (-4.0f, -2.0f, 3.5f, 4.5f, -2.5f, -5.0f);
             break;
 
-        case 8: // 12-Bit SP Sampler Grit
+        case 10: // 11. 12-Bit SP Sampler Grit
             setParam ("source", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.42f); setParam ("warbleAmt", 0.16f);
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.38f); setParam ("warbleAmt", 0.14f);
             setMics (0.0f, 0.16f, 1.0f, 0.0f, 0.40f, 0.0f, -0.60f, 0.58f, 0.30f, 0.60f, 0.58f, 0.30f);
             setParam ("eqMode", 2.0f); setParam ("eqHpf", 28.0f); setParam ("eqLpf", 11500.0f);
             setEq6 (2.2f, 1.0f, 0.0f, 2.4f, 3.0f, -1.5f);
-            setParam ("compType", 1.0f); setParam ("compMix", 0.55f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.68f);
             break;
 
-        case 9: // Cyberpunk Shoegaze Guitar
+        case 11: // 12. Cyberpunk Shoegaze Guitar
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 1.0f);
-            setParam ("mainStereo", 1.0f); setParam ("farFlipped", 1.0f);
-            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.32f, -0.82f, 0.80f, 0.46f, 0.82f, 0.80f, 0.46f);
-            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.32f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.36f); setParam ("chamberDecay", 0.72f);
+            setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f);
+            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.38f, -0.82f, 0.80f, 0.46f, 0.82f, 0.80f, 0.46f);
+            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.30f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.40f); setParam ("chamberDecay", 0.72f);
             setParam ("eqHpf", 95.0f); setEq6 (0.0f, -1.5f, 1.5f, 2.0f, 1.8f, 1.5f);
             break;
 
-        case 10: // 808 Sub Growl & Wavefolder
-            setParam ("source", 6.0f); setParam ("roomDeMud", 0.0f); setParam ("mic2Flipped", 1.0f);
-            setMics (0.0f, 0.14f, 1.05f, 0.0f, 0.25f, 0.30f, -0.50f, 0.65f, 0.0f, 0.50f, 0.65f, 0.0f);
-            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.44f);
-            setParam ("chamberOn", 0.0f);
-            setParam ("eqMode", 1.0f); setParam ("eqHpf", 26.0f); setParam ("eqLpf", 6200.0f);
-            setEq6 (3.8f, 1.5f, 2.2f, 1.0f, -2.0f, -4.0f);
-            setParam ("compType", 1.0f); setParam ("compScFilter", 1.0f); setParam ("compMix", 0.55f);
-            break;
-
-        case 11: // FX Bus - 100% Wet Shimmer Reverse
-            setParam ("mode", 0.0f); setParam ("room", 1.0f); setParam ("farFlipped", 1.0f);
-            setMics (0.0f, 0.16f, 0.0f, 0.0f, 0.55f, 0.42f, -0.85f, 0.82f, 0.68f, 0.85f, 0.64f, 0.68f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.16f); setParam ("warbleAmt", 0.32f);
-            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.65f); setParam ("chamberDecay", 0.84f);
+        case 12: // 13. FX Bus - 100% Wet Octave Shimmer
+            setParam ("mode", 0.0f); setParam ("room", 1.0f); setParam ("farFlipped", 1.0f); setParam ("mic2HarmMode", 1.0f);
+            setMics (0.0f, 0.16f, 0.0f, 0.0f, 0.55f, 0.44f, -0.85f, 0.82f, 0.68f, 0.85f, 0.64f, 0.68f);
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.14f); setParam ("warbleAmt", 0.28f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.68f); setParam ("chamberDecay", 0.82f);
             setParam ("eqHpf", 140.0f); setParam ("compOn", 0.0f);
             break;
 
@@ -2384,7 +2385,6 @@ void ShangriLab2077Editor::resized()
         return;
     }
 
-    // Rack Izquierdo: CYBER FX & DRIVE (24, 108, 256, 450)
     cyberFxOnBtn.setBounds  (36,  132, 116, 22);
     fxRouteLbl.setBounds    (158, 124, 110, 11); fxRouteBox.setBounds    (158, 136, 110, 20);
     bitcrushLbl.setBounds   (46,  166, 92,  12); bitcrushSlider.setBounds(56,  180, 70,  86);
@@ -2398,7 +2398,6 @@ void ShangriLab2077Editor::resized()
     inGainLbl.setBounds     (46,  450, 92,  12); inGainSlider.setBounds  (56,  464, 70,  82);
     driveLbl.setBounds      (166, 450, 92,  12); driveSlider.setBounds   (176, 464, 70,  82);
 
-    // Centro: CYBER 3D STAGE (292, 108, 656, 450)
     freezeBtn.setBounds     (584, 113, 82, 20);
     roomDeMudBtn.setBounds  (672, 113, 76, 20);
     mainStereoBtn.setBounds (754, 113, 88, 20);
@@ -2412,7 +2411,6 @@ void ShangriLab2077Editor::resized()
     pairWidthLbl.setBounds (728, 469, 98, 13); pairWidthSlider.setBounds (742, 484, 68, 66);
     airTailLbl.setBounds   (834, 469, 98, 13); airTailSlider.setBounds   (848, 484, 68, 66);
 
-    // Rack Derecho: GLITCH DELAY & SHIMMER (960, 108, 276, 450)
     delaySyncBtn.setBounds (1088, 113, 62, 20);
     chamberOnBtn.setBounds (1156, 113, 68, 20);
     chamberLbl.setBounds   (972, 140, 160, 13); chamberBox.setBounds (972, 154, 252, 24);
@@ -2423,7 +2421,6 @@ void ShangriLab2077Editor::resized()
     chPreLbl.setBounds     (990,  384, 96, 13); chPreSlider.setBounds   (998,  399, 80, 88);
     chWidthLbl.setBounds   (1110, 384, 96, 13); chWidthSlider.setBounds (1118, 399, 80, 88);
 
-    // Rack Abajo Izquierda: LO-FI GRAPHIC EQ (24, 568, 576, 208)
     eqOnBtn.setBounds      (516, 573, 72, 21);
     eqModeLbl.setBounds    (38,  596, 84, 12); eqModeBox.setBounds (124, 594, 178, 21);
 
@@ -2436,7 +2433,6 @@ void ShangriLab2077Editor::resized()
     }
     eqLpfLbl.setBounds     (506, 634, 78, 13); eqLpfSlider.setBounds (508, 648, 74, 92);
 
-    // Rack Abajo Centro: CYBER DYNAMICS & PARALLEL (612, 568, 476, 208)
     compOnBtn.setBounds     (998, 573, 78, 21);
     compLbl.setBounds       (626, 595, 140, 12); compBox.setBounds       (626, 608, 152, 21);
     compScLinkBtn.setBounds (786, 595, 114, 19);
@@ -2449,6 +2445,5 @@ void ShangriLab2077Editor::resized()
     parAmtLbl.setBounds     (958, 624, 88,  12); parAmtSlider.setBounds (966, 637, 72, 78);
     parRouteLbl.setBounds   (934, 722, 136, 12); parRouteBox.setBounds  (934, 735, 136, 21);
 
-    // Master (1100, 568, 136, 208)
     outGainLbl.setBounds    (1124, 636, 88, 13); outGainSlider.setBounds (1130, 650, 76, 94);
 }
