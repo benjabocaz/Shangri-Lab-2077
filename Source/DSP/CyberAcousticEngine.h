@@ -526,6 +526,7 @@ public:
         mask = bufSize - 1;
         storage.assign (bufSize * 2, 0.0f);
         clearCursor = storage.size();
+        maxSafeWinMs = (static_cast<float> (bufSize - 64) * 0.48f / static_cast<float> (sr)) * 1000.0f;
 
         toneHp.prepare (sr); toneHp.setHighPass (185.0f, 0.7071f);
         toneLp.prepare (sr); toneLp.setLowPass  (10500.0f, 0.72f);
@@ -578,15 +579,18 @@ public:
         bR[writePos] = inR;
     }
 
-    inline float readStandReverse (int standIdx01, float winMs, bool underworldMode) noexcept
+    inline float computeWindowSamples (float winMs) const noexcept
+    {
+        const float fs = static_cast<float> (sr);
+        return std::max (256.0f, std::clamp (winMs, 65.0f, std::min (325.0f, maxSafeWinMs)) * 0.001f * fs);
+    }
+
+    inline float readStandReverse (int standIdx01, float W, float invW, bool underworldMode) noexcept
     {
         const size_t c = static_cast<size_t> (standIdx01 & 1);
-        const float fs = static_cast<float> (sr);
-        const float maxSafeMs = (static_cast<float> (bufSize - 64) * 0.48f / fs) * 1000.0f;
-        const float W = std::max (256.0f, std::clamp (winMs, 65.0f, std::min (325.0f, maxSafeMs)) * 0.001f * fs);
 
         float& p1 = phase[c];
-        p1 += 1.0f / W;
+        p1 += invW;
         if (p1 >= 1.0f) p1 -= 1.0f;
 
         float p2 = p1 + 0.5f;
@@ -624,6 +628,7 @@ private:
     }
 
     double sr = 44100.0;
+    float maxSafeWinMs = 325.0f;
     size_t bufSize = 32768, mask = 32767, writePos = 0, clearCursor = 0;
     std::vector<float> storage;
     std::array<float, 2> phase { 0.0f, 0.25f };
@@ -737,8 +742,8 @@ public:
         delayWritePos = 0;
         delayClearCursor = delayStorage.size();
 
-        // Buffer de grano reverso para Reverse Sync Delay y Crystallizer (~360 ms -> 32768 muestras estereo)
-        const size_t gNeed = std::max<size_t> (2048, static_cast<size_t> (sr * 0.72) + 64);
+        // Buffer de grano reverso para Reverse Sync Delay y Crystallizer (256 KB @ 48 kHz = 32768 muestras estereo)
+        const size_t gNeed = std::max<size_t> (2048, static_cast<size_t> (sr * 0.65) + 64);
         grainSize = 1;
         while (grainSize < gNeed) grainSize <<= 1;
         grainMask = grainSize - 1;
@@ -877,14 +882,21 @@ public:
             delayInit = true;
         }
 
+        if (mode != 2)
+        {
+            shimmerFbL = 0.0f;
+            shimmerFbR = 0.0f;
+        }
+
         if (mode == 0 || mode == 1) // 0: REVERSE SYNC DELAY | 1: CRYSTALLIZER (+1 Oct / +5th Reverse)
         {
-            const bool isCrystal = (mode == 1);
-            const float fbGain = freezeOn ? 0.992f : std::clamp (decayFb * 0.84f, 0.05f, 0.86f);
+            const bool isCrystal  = (mode == 1);
+            const float fbGain    = freezeOn ? 0.992f : std::clamp (decayFb * 0.84f, 0.05f, 0.86f);
             const float maxGrainW = (static_cast<float> (grainSize - 64) / (isCrystal ? 3.2f : 2.2f));
             const float winSamps  = std::clamp (smDelaySamps * (isCrystal ? 0.45f : 0.65f), 0.055f * fs, maxGrainW);
+            const float invWinS   = 1.0f / std::max (64.0f, winSamps);
             const float ratioL    = isCrystal ? 2.0f    : 1.0f; // +1 Oct en L
-            const float ratioR    = isCrystal ? 1.4983f : 1.0f; // +5ta en R (o +1 Oct armonico rico)
+            const float ratioR    = isCrystal ? 1.4983f : 1.0f; // +5ta en R
 
             float* dL = delayStorage.data();
             float* dR = dL + delaySize;
@@ -906,8 +918,8 @@ public:
                 gL[grainWritePos] = inL + tapR * fbGain;
                 gR[grainWritePos] = inR + tapL * fbGain;
 
-                grainPhaseL += 1.0f / winSamps; if (grainPhaseL >= 1.0f) grainPhaseL -= 1.0f;
-                grainPhaseR += 1.0f / winSamps; if (grainPhaseR >= 1.0f) grainPhaseR -= 1.0f;
+                grainPhaseL += invWinS; if (grainPhaseL >= 1.0f) grainPhaseL -= 1.0f;
+                grainPhaseR += invWinS; if (grainPhaseR >= 1.0f) grainPhaseR -= 1.0f;
 
                 auto readRevGrain = [&] (const float* gBuf, float p1, float pRatio) noexcept -> float
                 {
@@ -1185,6 +1197,11 @@ public:
         const float fs = static_cast<float> (sr);
         srScale44k = 44100.0f / fs;
         smoothCoeff = 1.0f - std::exp (-1.0f / (0.028f * fs));
+        erDampAlleyCoeff   = std::pow (0.14f, srScale44k);
+        erDampSubwayCoeff  = std::pow (0.28f, srScale44k);
+        mainAirCoeffCached = std::pow (0.34f, srScale44k);
+        farAirAlleyCoeff   = std::pow (0.42f, srScale44k);
+        farAirSubwayCoeff  = std::pow (0.58f, srScale44k);
         smoothInitialized = false;
         smSumNorm = 1.0f;
         wasRoomActive = false;
@@ -1317,7 +1334,7 @@ public:
         const float baseRt60 = underworld ? 4.20f : 1.35f;
         const float damp44   = underworld ? 0.34f : 0.22f;
         const float lfCutHz  = underworld ? 65.0f : 145.0f;
-        const float erDamp44 = underworld ? 0.28f : 0.14f;
+        const float erDampCoeff = underworld ? erDampSubwayCoeff : erDampAlleyCoeff;
 
         const bool roomChanged = (cfg.roomIdx != lastRoomProfileIdx);
         if (roomChanged)
@@ -1346,7 +1363,6 @@ public:
         }
 
         const float fs = static_cast<float> (sr);
-        const float erDampCoeff = std::pow (erDamp44, srScale44k);
         const float oneMinusErDamp = 1.0f - erDampCoeff;
         const float roomDiffAmt = underworld ? 0.62f : 0.38f;
         const float wallRef     = underworld ? 0.84f : 0.68f;
@@ -1443,8 +1459,8 @@ public:
         const float pairW = std::clamp (cfg.pairSpread, 0.0f, 1.5f);
         const float polaritySign = cfg.phaseInvert ? -1.0f : 1.0f;
         const float outGainSign  = polaritySign * 1.32f;
-        const float mainAirMaxCoeff = std::pow (0.34f, srScale44k);
-        const float farAirMaxCoeff  = std::pow (underworld ? 0.58f : 0.42f, srScale44k);
+        const float mainAirMaxCoeff = mainAirCoeffCached;
+        const float farAirMaxCoeff  = underworld ? farAirSubwayCoeff : farAirAlleyCoeff;
         const float lfoIncL = juce::MathConstants<float>::twoPi * 0.41f / fs;
         const float lfoIncR = juce::MathConstants<float>::twoPi * 0.49f / fs;
         const float modDepthSamps = (underworld ? 0.00042f : 0.00024f) * fs;
@@ -1514,8 +1530,43 @@ public:
             return juce::jmap (micYVal, 0.0f, 1.0f, 70.0f, 315.0f);
         };
 
-        const float revWinL = computeRevWinMs (cfg.micY[2]);
-        const float revWinR = computeRevWinMs (cfg.micY[3]);
+        const float revWinSampsL = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[2]));
+        const float revWinSampsR = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[3]));
+        const float invRevWinL   = 1.0f / revWinSampsL;
+        const float invRevWinR   = 1.0f / revWinSampsR;
+
+        bool needsSmoothing = (std::abs (targetSumNorm - smSumNorm) > 1.0e-4f);
+        if (! needsSmoothing)
+        {
+            for (size_t s = 0; s < 4; ++s)
+            {
+                if (std::abs (targetDelay[s] - smDelay[s]) > 1.0e-3f
+                    || std::abs (targetPanL[s] - smPanL[s]) > 1.0e-4f
+                    || std::abs (targetPanR[s] - smPanR[s]) > 1.0e-4f
+                    || std::abs (targetGain[s] - smGain[s]) > 1.0e-4f
+                    || std::abs (targetMicY[s] - smMicY[s]) > 1.0e-4f
+                    || std::abs (targetWallDelayL[s] - smWallDelayL[s]) > 1.0e-3f
+                    || std::abs (targetWallDelayR[s] - smWallDelayR[s]) > 1.0e-3f)
+                {
+                    needsSmoothing = true;
+                    break;
+                }
+            }
+        }
+        if (! needsSmoothing)
+        {
+            for (size_t e = 0; e < 6; ++e)
+                if (std::abs (targetErSamples[e] - smErSamples[e]) > 1.0e-3f) { needsSmoothing = true; break; }
+        }
+        if (! needsSmoothing)
+        {
+            smDelay = targetDelay; smPanL = targetPanL; smPanR = targetPanR;
+            smGain  = targetGain;  smMicY = targetMicY;
+            smDirW  = targetDirW;  smAmbW = targetAmbW;
+            smWallDelayL = targetWallDelayL; smWallDelayR = targetWallDelayR;
+            smWallGainL  = targetWallGainL;  smWallGainR  = targetWallGainR;
+            smErSamples  = targetErSamples;  smSumNorm    = targetSumNorm;
+        }
 
         auto* left  = buffer.getWritePointer (0);
         auto* right = buffer.getWritePointer (1);
@@ -1545,23 +1596,26 @@ public:
             {
                 const int i = offset + k;
 
-                for (size_t s = 0; s < 4; ++s)
+                if (needsSmoothing)
                 {
-                    smDelay[s]      += smoothCoeff * (targetDelay[s]      - smDelay[s]);
-                    smPanL[s]       += smoothCoeff * (targetPanL[s]       - smPanL[s]);
-                    smPanR[s]       += smoothCoeff * (targetPanR[s]       - smPanR[s]);
-                    smGain[s]       += smoothCoeff * (targetGain[s]       - smGain[s]);
-                    smMicY[s]       += smoothCoeff * (targetMicY[s]       - smMicY[s]);
-                    smDirW[s]       += smoothCoeff * (targetDirW[s]       - smDirW[s]);
-                    smAmbW[s]       += smoothCoeff * (targetAmbW[s]       - smAmbW[s]);
-                    smWallDelayL[s] += smoothCoeff * (targetWallDelayL[s] - smWallDelayL[s]);
-                    smWallDelayR[s] += smoothCoeff * (targetWallDelayR[s] - smWallDelayR[s]);
-                    smWallGainL[s]  += smoothCoeff * (targetWallGainL[s]  - smWallGainL[s]);
-                    smWallGainR[s]  += smoothCoeff * (targetWallGainR[s]  - smWallGainR[s]);
+                    for (size_t s = 0; s < 4; ++s)
+                    {
+                        smDelay[s]      += smoothCoeff * (targetDelay[s]      - smDelay[s]);
+                        smPanL[s]       += smoothCoeff * (targetPanL[s]       - smPanL[s]);
+                        smPanR[s]       += smoothCoeff * (targetPanR[s]       - smPanR[s]);
+                        smGain[s]       += smoothCoeff * (targetGain[s]       - smGain[s]);
+                        smMicY[s]       += smoothCoeff * (targetMicY[s]       - smMicY[s]);
+                        smDirW[s]       += smoothCoeff * (targetDirW[s]       - smDirW[s]);
+                        smAmbW[s]       += smoothCoeff * (targetAmbW[s]       - smAmbW[s]);
+                        smWallDelayL[s] += smoothCoeff * (targetWallDelayL[s] - smWallDelayL[s]);
+                        smWallDelayR[s] += smoothCoeff * (targetWallDelayR[s] - smWallDelayR[s]);
+                        smWallGainL[s]  += smoothCoeff * (targetWallGainL[s]  - smWallGainL[s]);
+                        smWallGainR[s]  += smoothCoeff * (targetWallGainR[s]  - smWallGainR[s]);
+                    }
+                    for (size_t e = 0; e < 6; ++e)
+                        smErSamples[e] += smoothCoeff * (targetErSamples[e] - smErSamples[e]);
+                    smSumNorm += smoothCoeff * (targetSumNorm - smSumNorm);
                 }
-                for (size_t e = 0; e < 6; ++e)
-                    smErSamples[e] += smoothCoeff * (targetErSamples[e] - smErSamples[e]);
-                smSumNorm += smoothCoeff * (targetSumNorm - smSumNorm);
 
                 lfoPhaseL += lfoIncL; if (lfoPhaseL >= twoPi) lfoPhaseL -= twoPi;
                 lfoPhaseR += lfoIncR; if (lfoPhaseR >= twoPi) lfoPhaseR -= twoPi;
@@ -1694,7 +1748,7 @@ public:
                     if (cfg.farFlipped)
                     {
                         const float g = smGain[2] * 0.90f;
-                        const float rOutL = farReverse.readStandReverse (0, revWinL, underworld);
+                        const float rOutL = farReverse.readStandReverse (0, revWinSampsL, invRevWinL, underworld);
                         aL += rOutL * smPanL[2] * g;
                         aR += rOutL * smPanR[2] * g;
                     }
@@ -1731,7 +1785,7 @@ public:
                     if (cfg.farFlipped)
                     {
                         const float g = smGain[3] * 0.90f;
-                        const float rOutR = farReverse.readStandReverse (1, revWinR, underworld);
+                        const float rOutR = farReverse.readStandReverse (1, revWinSampsR, invRevWinR, underworld);
                         aL += rOutR * smPanL[3] * g;
                         aR += rOutR * smPanR[3] * g;
                     }
@@ -1902,6 +1956,8 @@ private:
 
     double sr = 44100.0;
     float srScale44k = 1.0f;
+    float erDampAlleyCoeff = 0.14f, erDampSubwayCoeff = 0.28f;
+    float mainAirCoeffCached = 0.34f, farAirAlleyCoeff = 0.42f, farAirSubwayCoeff = 0.58f;
     size_t erBufSize = 8192, erMask = 8191, erWritePos = 0, erClearCursor = 0;
     std::vector<float> erStorage;
 
@@ -1940,4 +1996,3 @@ private:
     StereoBiquad roomLowShelf, roomMidPeak, roomHighShelf, roomAirTailShelf;
     StereoBiquad roomBoomDip, roomSubHpf, deMudHpf, deMudDip;
 };
-
