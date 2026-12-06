@@ -1,1 +1,1708 @@
+#pragma once
+#include <juce_dsp/juce_dsp.h>
+#include <array>
+#include <vector>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <algorithm>
+#include <atomic>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+ #include <arm_neon.h>
+ #define SHANGRILAB2077_USE_NEON 1
+#elif defined(__SSE__) || defined(_M_X64)
+ #include <xmmintrin.h>
+ #define SHANGRILAB2077_USE_SSE 1
+#endif
+
+//==============================================================================
+// Vector SIMD Portable de 4 floats (Apple Silicon NEON / x86 SSE / Fallback)
+// Acelera los FDN Hadamard de 8 lineas (2 registros SIMD4 en paralelo)
+//==============================================================================
+namespace Simd4
+{
+#if defined(SHANGRILAB2077_USE_NEON)
+    struct Float4
+    {
+        float32x4_t v;
+
+        static inline Float4 set1 (float x) noexcept                    { return { vdupq_n_f32 (x) }; }
+        static inline Float4 set (float a, float b, float c, float d) noexcept
+        {
+            alignas(16) const float tmp[4] { a, b, c, d };
+            return { vld1q_f32 (tmp) };
+        }
+        static inline Float4 load (const float* p) noexcept             { return { vld1q_f32 (p) }; }
+        inline void store (float* p) const noexcept                     { vst1q_f32 (p, v); }
+
+        static inline Float4 add (Float4 a, Float4 b) noexcept          { return { vaddq_f32 (a.v, b.v) }; }
+        static inline Float4 sub (Float4 a, Float4 b) noexcept          { return { vsubq_f32 (a.v, b.v) }; }
+        static inline Float4 mul (Float4 a, Float4 b) noexcept          { return { vmulq_f32 (a.v, b.v) }; }
+        static inline Float4 fma (Float4 a, Float4 b, Float4 c) noexcept{ return { vfmaq_f32 (c.v, a.v, b.v) }; }
+        static inline Float4 abs (Float4 a) noexcept                    { return { vabsq_f32 (a.v) }; }
+        static inline Float4 selectGe (Float4 lhs, Float4 rhs, Float4 ifGe, Float4 ifLt) noexcept
+        {
+            return { vbslq_f32 (vcgeq_f32 (lhs.v, rhs.v), ifGe.v, ifLt.v) };
+        }
+    };
+#elif defined(SHANGRILAB2077_USE_SSE)
+    struct Float4
+    {
+        __m128 v;
+
+        static inline Float4 set1 (float x) noexcept                    { return { _mm_set1_ps (x) }; }
+        static inline Float4 set (float a, float b, float c, float d) noexcept
+        {
+            return { _mm_set_ps (d, c, b, a) };
+        }
+        static inline Float4 load (const float* p) noexcept             { return { _mm_loadu_ps (p) }; }
+        inline void store (float* p) const noexcept                     { _mm_storeu_ps (p, v); }
+
+        static inline Float4 add (Float4 a, Float4 b) noexcept          { return { _mm_add_ps (a.v, b.v) }; }
+        static inline Float4 sub (Float4 a, Float4 b) noexcept          { return { _mm_sub_ps (a.v, b.v) }; }
+        static inline Float4 mul (Float4 a, Float4 b) noexcept          { return { _mm_mul_ps (a.v, b.v) }; }
+        static inline Float4 fma (Float4 a, Float4 b, Float4 c) noexcept{ return { _mm_add_ps (_mm_mul_ps (a.v, b.v), c.v) }; }
+        static inline Float4 abs (Float4 a) noexcept                    { return { _mm_andnot_ps (_mm_set1_ps (-0.0f), a.v) }; }
+        static inline Float4 selectGe (Float4 lhs, Float4 rhs, Float4 ifGe, Float4 ifLt) noexcept
+        {
+            const __m128 m = _mm_cmpge_ps (lhs.v, rhs.v);
+            return { _mm_or_ps (_mm_and_ps (m, ifGe.v), _mm_andnot_ps (m, ifLt.v)) };
+        }
+    };
+#else
+    struct Float4
+    {
+        alignas(16) float v[4];
+
+        static inline Float4 set1 (float x) noexcept                    { return {{ x, x, x, x }}; }
+        static inline Float4 set (float a, float b, float c, float d) noexcept { return {{ a, b, c, d }}; }
+        static inline Float4 load (const float* p) noexcept             { return {{ p[0], p[1], p[2], p[3] }}; }
+        inline void store (float* p) const noexcept                     { p[0] = v[0]; p[1] = v[1]; p[2] = v[2]; p[3] = v[3]; }
+
+        static inline Float4 add (Float4 a, Float4 b) noexcept          { return {{ a.v[0]+b.v[0], a.v[1]+b.v[1], a.v[2]+b.v[2], a.v[3]+b.v[3] }}; }
+        static inline Float4 sub (Float4 a, Float4 b) noexcept          { return {{ a.v[0]-b.v[0], a.v[1]-b.v[1], a.v[2]-b.v[2], a.v[3]-b.v[3] }}; }
+        static inline Float4 mul (Float4 a, Float4 b) noexcept          { return {{ a.v[0]*b.v[0], a.v[1]*b.v[1], a.v[2]*b.v[2], a.v[3]*b.v[3] }}; }
+        static inline Float4 fma (Float4 a, Float4 b, Float4 c) noexcept{ return {{ a.v[0]*b.v[0]+c.v[0], a.v[1]*b.v[1]+c.v[1], a.v[2]*b.v[2]+c.v[2], a.v[3]*b.v[3]+c.v[3] }}; }
+        static inline Float4 abs (Float4 a) noexcept                    { return {{ std::abs(a.v[0]), std::abs(a.v[1]), std::abs(a.v[2]), std::abs(a.v[3]) }}; }
+        static inline Float4 selectGe (Float4 lhs, Float4 rhs, Float4 ifGe, Float4 ifLt) noexcept
+        {
+            return {{ lhs.v[0] >= rhs.v[0] ? ifGe.v[0] : ifLt.v[0],
+                      lhs.v[1] >= rhs.v[1] ? ifGe.v[1] : ifLt.v[1],
+                      lhs.v[2] >= rhs.v[2] ? ifGe.v[2] : ifLt.v[2],
+                      lhs.v[3] >= rhs.v[3] ? ifGe.v[3] : ifLt.v[3] }};
+        }
+    };
+#endif
+
+    inline Float4 fastSin4 (Float4 phaseRad) noexcept
+    {
+        constexpr float pi    = juce::MathConstants<float>::pi;
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        const Float4 piV    = Float4::set1 (pi);
+        const Float4 twoPiV = Float4::set1 (twoPi);
+        const Float4 p = Float4::selectGe (phaseRad, piV, Float4::sub (phaseRad, twoPiV), phaseRad);
+
+        const Float4 B = Float4::set1 (4.0f / pi);
+        const Float4 C = Float4::set1 (-4.0f / (pi * pi));
+        const Float4 P = Float4::set1 (0.225f);
+
+        const Float4 y = Float4::fma (Float4::mul (C, p), Float4::abs (p), Float4::mul (B, p));
+        return Float4::fma (P, Float4::sub (Float4::mul (y, Float4::abs (y)), y), y);
+    }
+}
+
+namespace CyberDspFast
+{
+    inline float fastTanh (float x) noexcept
+    {
+        const float xc = std::clamp (x, -3.0f, 3.0f);
+        const float x2 = xc * xc;
+        return xc * (27.0f + x2) / (27.0f + 9.0f * x2);
+    }
+
+    inline float fastSin (float phaseRad) noexcept
+    {
+        constexpr float pi    = juce::MathConstants<float>::pi;
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        const float p = (phaseRad <= pi) ? phaseRad : (phaseRad - twoPi);
+
+        constexpr float B = 4.0f / pi;
+        constexpr float C = -4.0f / (pi * pi);
+        constexpr float P = 0.225f;
+        const float y = B * p + C * p * std::abs (p);
+        return P * (y * std::abs (y) - y) + y;
+    }
+
+    inline float fastLog2 (float x) noexcept
+    {
+        const float xc = std::max (x, 1.0e-12f);
+        std::uint32_t bits = 0;
+        std::memcpy (&bits, &xc, sizeof (bits));
+        const float expPart = static_cast<float> (static_cast<std::int32_t> (bits >> 23) - 127);
+        bits = (bits & 0x007fffffu) | 0x3f800000u;
+        float m = 1.0f;
+        std::memcpy (&m, &bits, sizeof (m));
+        const float f = m - 1.0f;
+        return expPart + f * (1.4425449f + f * (-0.7181452f + f * (0.4575491f + f * (-0.2779053f + f * 0.0961797f))));
+    }
+
+    inline float fastExp2 (float x) noexcept
+    {
+        const float xc = std::clamp (x, -120.0f, 120.0f);
+        const float fl = std::floor (xc);
+        const int k = static_cast<int> (fl);
+        const float f = xc - fl;
+        const float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * 0.0111222f)));
+        const std::uint32_t scaleBits = static_cast<std::uint32_t> (k + 127) << 23;
+        float scale = 1.0f;
+        std::memcpy (&scale, &scaleBits, sizeof (scale));
+        return p * scale;
+    }
+
+    inline float fastGainToDb (float lin) noexcept
+    {
+        return 6.020599913f * fastLog2 (std::max (lin, 1.0e-6f));
+    }
+
+    inline float fastDbToGain (float db) noexcept
+    {
+        return fastExp2 (std::clamp (db, -120.0f, 36.0f) * 0.1660964047f);
+    }
+
+    // Wavefolder suave sin clicks (pliega picos sobre +-1.0 de forma musical)
+    inline float softWavefold (float x) noexcept
+    {
+        const float s = std::clamp (x, -4.5f, 4.5f);
+        constexpr float pi = juce::MathConstants<float>::pi;
+        // Sinusoide plegada via fastSin en [-pi, pi]
+        float phase = s * 1.5707963f;
+        while (phase >  pi) phase -= 2.0f * pi;
+        while (phase < -pi) phase += 2.0f * pi;
+        return fastSin (phase >= 0.0f ? phase : (phase + 2.0f * pi));
+    }
+}
+
+//==============================================================================
+// Filtro Biquad Estereo (Procesamiento por bloques en registros CPU)
+//==============================================================================
+class StereoBiquad
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        reset();
+    }
+
+    void reset()
+    {
+        z1 = { 0.0f, 0.0f };
+        z2 = { 0.0f, 0.0f };
+    }
+
+    bool isActive() const noexcept { return active; }
+    void setBypass() { active = false; b0 = 1.0f; b1 = b2 = a1 = a2 = 0.0f; }
+
+    void setHighPass (float freq, float q = 0.7071f)
+    {
+        active = true;
+        freq = std::clamp (freq, 18.0f, static_cast<float> (sr * 0.45));
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float alpha = std::sin (w0) / (2.0f * std::max (0.15f, q));
+        setNormalized ((1.0f + cosw) * 0.5f, -(1.0f + cosw), (1.0f + cosw) * 0.5f,
+                       1.0f + alpha, -2.0f * cosw, 1.0f - alpha);
+    }
+
+    void setLowPass (float freq, float q = 0.7071f)
+    {
+        active = true;
+        freq = std::clamp (freq, 40.0f, static_cast<float> (sr * 0.45));
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float alpha = std::sin (w0) / (2.0f * std::max (0.15f, q));
+        setNormalized ((1.0f - cosw) * 0.5f, 1.0f - cosw, (1.0f - cosw) * 0.5f,
+                       1.0f + alpha, -2.0f * cosw, 1.0f - alpha);
+    }
+
+    void setBandPass (float freq, float q = 1.0f)
+    {
+        active = true;
+        freq = std::clamp (freq, 30.0f, static_cast<float> (sr * 0.45));
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float alpha = std::sin (w0) / (2.0f * std::max (0.15f, q));
+        setNormalized (alpha, 0.0f, -alpha,
+                       1.0f + alpha, -2.0f * cosw, 1.0f - alpha);
+    }
+
+    void setPeak (float freq, float gainDb, float q = 1.0f)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.45));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float alpha = std::sin (w0) / (2.0f * std::max (0.15f, q));
+        setNormalized (1.0f + alpha * A, -2.0f * cosw, 1.0f - alpha * A,
+                       1.0f + alpha / A, -2.0f * cosw, 1.0f - alpha / A);
+    }
+
+    void setLowShelf (float freq, float gainDb)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.45));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float sq = std::sqrt (2.0f * A) * std::sin (w0);
+        setNormalized (A * ((A + 1.0f) - (A - 1.0f) * cosw + sq),
+                       2.0f * A * ((A - 1.0f) - (A + 1.0f) * cosw),
+                       A * ((A + 1.0f) - (A - 1.0f) * cosw - sq),
+                       (A + 1.0f) + (A - 1.0f) * cosw + sq,
+                       -2.0f * ((A - 1.0f) + (A + 1.0f) * cosw),
+                       (A + 1.0f) + (A - 1.0f) * cosw - sq);
+    }
+
+    void setHighShelf (float freq, float gainDb)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.45));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float w0 = juce::MathConstants<float>::twoPi * freq / static_cast<float> (sr);
+        const float cosw = std::cos (w0);
+        const float sq = std::sqrt (2.0f * A) * std::sin (w0);
+        setNormalized (A * ((A + 1.0f) + (A - 1.0f) * cosw + sq),
+                       -2.0f * A * ((A - 1.0f) + (A + 1.0f) * cosw),
+                       A * ((A + 1.0f) + (A - 1.0f) * cosw - sq),
+                       (A + 1.0f) - (A - 1.0f) * cosw + sq,
+                       2.0f * ((A - 1.0f) - (A + 1.0f) * cosw),
+                       (A + 1.0f) - (A - 1.0f) * cosw - sq);
+    }
+
+    inline float processSample (int ch, float x) noexcept
+    {
+        if (! active) return x;
+        const auto c = static_cast<size_t> (ch & 1);
+        const float y = b0 * x + z1[c];
+        z1[c] = b1 * x - a1 * y + z2[c];
+        z2[c] = b2 * x - a2 * y;
+        return y;
+    }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        if (! active) return;
+        const float lb0 = b0, lb1 = b1, lb2 = b2, la1 = a1, la2 = a2;
+        float z1L = z1[0], z2L = z2[0];
+        float z1R = z1[1], z2R = z2[1];
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float xL = L[i];
+            const float yL = lb0 * xL + z1L;
+            z1L = lb1 * xL - la1 * yL + z2L;
+            z2L = lb2 * xL - la2 * yL;
+            L[i] = yL;
+
+            const float xR = R[i];
+            const float yR = lb0 * xR + z1R;
+            z1R = lb1 * xR - la1 * yR + z2R;
+            z2R = lb2 * xR - la2 * yR;
+            R[i] = yR;
+        }
+
+        z1[0] = z1L; z2[0] = z2L;
+        z1[1] = z1R; z2[1] = z2R;
+    }
+
+private:
+    void setNormalized (float nb0, float nb1, float nb2, float na0, float na1, float na2)
+    {
+        const float inv = 1.0f / na0;
+        b0 = nb0 * inv; b1 = nb1 * inv; b2 = nb2 * inv;
+        a1 = na1 * inv; a2 = na2 * inv;
+    }
+
+    double sr = 44100.0;
+    bool active = false;
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+    std::array<float, 2> z1 { 0.0f, 0.0f };
+    std::array<float, 2> z2 { 0.0f, 0.0f };
+};
+
+//==============================================================================
+// Filtro TPT State Variable Filter (Zero-Delay Feedback — resonancia synth)
+//==============================================================================
+class TptSvfStereo
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        reset();
+    }
+
+    void reset()
+    {
+        ic1eq = { 0.0f, 0.0f };
+        ic2eq = { 0.0f, 0.0f };
+    }
+
+    void setBypass() { active = false; }
+
+    void setHighPass (float freq, float q = 0.7071f)
+    {
+        active = true;
+        freq = std::clamp (freq, 18.0f, static_cast<float> (sr * 0.44));
+        const float g = std::tan (juce::MathConstants<float>::pi * freq / static_cast<float> (sr));
+        const float k = 1.0f / std::max (0.25f, q);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        m0 = 1.0f; m1 = -k; m2 = -1.0f;
+    }
+
+    void setLowPass (float freq, float q = 0.7071f)
+    {
+        active = true;
+        freq = std::clamp (freq, 40.0f, static_cast<float> (sr * 0.44));
+        const float g = std::tan (juce::MathConstants<float>::pi * freq / static_cast<float> (sr));
+        const float k = 1.0f / std::max (0.25f, q);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        m0 = 0.0f; m1 = 0.0f; m2 = 1.0f;
+    }
+
+    void setBell (float freq, float gainDb, float q = 1.0f)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.44));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float g = std::tan (juce::MathConstants<float>::pi * freq / static_cast<float> (sr));
+        const float k = 1.0f / (std::max (0.20f, q) * A);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        m0 = 1.0f; m1 = k * (A * A - 1.0f); m2 = 0.0f;
+    }
+
+    void setLowShelf (float freq, float gainDb, float q = 0.7071f)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.44));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float g = std::tan (juce::MathConstants<float>::pi * freq / static_cast<float> (sr)) / std::sqrt (A);
+        const float k = 1.0f / std::max (0.25f, q);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        m0 = 1.0f; m1 = k * (A - 1.0f); m2 = (A * A - 1.0f);
+    }
+
+    void setHighShelf (float freq, float gainDb, float q = 0.7071f)
+    {
+        if (std::abs (gainDb) < 0.01f) { setBypass(); return; }
+        active = true;
+        freq = std::clamp (freq, 20.0f, static_cast<float> (sr * 0.44));
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float g = std::tan (juce::MathConstants<float>::pi * freq / static_cast<float> (sr)) * std::sqrt (A);
+        const float k = 1.0f / std::max (0.25f, q);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        m0 = A * A; m1 = k * (1.0f - A) * A; m2 = (1.0f - A * A);
+    }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        if (! active) return;
+
+        const float la1 = a1, la2 = a2, la3 = a3;
+        const float lm0 = m0, lm1 = m1, lm2 = m2;
+        float ic1L = ic1eq[0], ic2L = ic2eq[0];
+        float ic1R = ic1eq[1], ic2R = ic2eq[1];
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float v0L = L[i];
+            const float v3L = v0L - ic2L;
+            const float v1L = la1 * ic1L + la2 * v3L;
+            const float v2L = ic2L + la2 * ic1L + la3 * v3L;
+            ic1L = 2.0f * v1L - ic1L;
+            ic2L = 2.0f * v2L - ic2L;
+            L[i] = lm0 * v0L + lm1 * v1L + lm2 * v2L;
+
+            const float v0R = R[i];
+            const float v3R = v0R - ic2R;
+            const float v1R = la1 * ic1R + la2 * v3R;
+            const float v2R = ic2R + la2 * ic1R + la3 * v3R;
+            ic1R = 2.0f * v1R - ic1R;
+            ic2R = 2.0f * v2R - ic2R;
+            R[i] = lm0 * v0R + lm1 * v1R + lm2 * v2R;
+        }
+
+        ic1eq[0] = ic1L; ic2eq[0] = ic2L;
+        ic1eq[1] = ic1R; ic2eq[1] = ic2R;
+    }
+
+private:
+    double sr = 44100.0;
+    bool active = false;
+    float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    float m0 = 1.0f, m1 = 0.0f, m2 = 0.0f;
+    std::array<float, 2> ic1eq { 0.0f, 0.0f };
+    std::array<float, 2> ic2eq { 0.0f, 0.0f };
+};
+
+//==============================================================================
+// Crossover Linkwitz-Riley 3 Bandas Estereo (Suma plana: low - mid + high)
+//==============================================================================
+class LR2SplitStereo
+{
+public:
+    void prepare (double sampleRate, float cutoffHz)
+    {
+        const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const float fc = std::clamp (cutoffHz, 25.0f, static_cast<float> (sr * 0.42));
+        const float k = std::tan (juce::MathConstants<float>::pi * fc / static_cast<float> (sr));
+        const float inv = 1.0f / (1.0f + k);
+        lpB0 = k * inv;
+        hpB0 = inv;
+        a1   = (k - 1.0f) * inv;
+        reset();
+    }
+
+    void reset()
+    {
+        lp1X.fill (0.0f); lp1Y.fill (0.0f); lp2X.fill (0.0f); lp2Y.fill (0.0f);
+        hp1X.fill (0.0f); hp1Y.fill (0.0f); hp2X.fill (0.0f); hp2Y.fill (0.0f);
+    }
+
+    inline void processSample (int ch, float x, float& lowOut, float& highOut) noexcept
+    {
+        const auto c = static_cast<size_t> (ch & 1);
+        const float l1 = lpB0 * (x + lp1X[c]) - a1 * lp1Y[c];
+        lp1X[c] = x; lp1Y[c] = l1;
+        const float l2 = lpB0 * (l1 + lp2X[c]) - a1 * lp2Y[c];
+        lp2X[c] = l1; lp2Y[c] = l2;
+        lowOut = l2;
+
+        const float h1 = hpB0 * (x - hp1X[c]) - a1 * hp1Y[c];
+        hp1X[c] = x; hp1Y[c] = h1;
+        const float h2 = hpB0 * (h1 - hp2X[c]) - a1 * hp2Y[c];
+        hp2X[c] = h1; hp2Y[c] = h2;
+        highOut = h2;
+    }
+
+private:
+    float lpB0 = 0.05f, hpB0 = 0.95f, a1 = -0.9f;
+    std::array<float, 2> lp1X {}, lp1Y {}, lp2X {}, lp2Y {};
+    std::array<float, 2> hp1X {}, hp1Y {}, hp2X {}, hp2Y {};
+};
+
+class LR2ThreeBandStereo
+{
+public:
+    void prepare (double sampleRate, float lowMidHz = 180.0f, float midHighHz = 2400.0f)
+    {
+        const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        splitLow.prepare (sr, lowMidHz);
+        splitHigh.prepare (sr, midHighHz);
+
+        const float fc = std::clamp (midHighHz, 40.0f, static_cast<float> (sr * 0.42));
+        const float k = std::tan (juce::MathConstants<float>::pi * fc / static_cast<float> (sr));
+        apCoeff = (k - 1.0f) / (k + 1.0f);
+        reset();
+    }
+
+    void reset()
+    {
+        splitLow.reset();
+        splitHigh.reset();
+        apZ1.fill (0.0f);
+    }
+
+    inline void processSample (int ch, float x, float& low, float& mid, float& high) noexcept
+    {
+        const auto c = static_cast<size_t> (ch & 1);
+        float rawLow = 0.0f, midHigh = 0.0f;
+        splitLow.processSample (ch, x, rawLow, midHigh);
+
+        const float lowAligned = apCoeff * rawLow + apZ1[c];
+        apZ1[c] = rawLow - apCoeff * lowAligned;
+        low = lowAligned;
+
+        splitHigh.processSample (ch, midHigh, mid, high);
+    }
+
+private:
+    LR2SplitStereo splitLow, splitHigh;
+    float apCoeff = 0.0f;
+    std::array<float, 2> apZ1 { 0.0f, 0.0f };
+};
+
+//==============================================================================
+// Rack Izquierdo: CyberFxStage (Bitcrush / SRR + VHS Dark Warble)
+// - Puede rutearse Pre-Stage, Post-Stage o Wet Only (deja voz/sinte intacto!)
+// - Memoria ajustada al milimetro (~16 KB total, 100% L1-friendly)
+//==============================================================================
+class CyberFxStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const float fs = static_cast<float> (sr);
+
+        const size_t needed = std::max<size_t> (128, static_cast<size_t> (sr * 0.032) + 16);
+        bufSize = 1;
+        while (bufSize < needed) bufSize <<= 1;
+        mask = bufSize - 1;
+        ringStorage.assign (bufSize * 2, 0.0f);
+        writePos = 0;
+
+        postSmoothLpf.prepare (sr);
+        postSmoothLpf.setLowPass (13500.0f, 0.7071f);
+
+        smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
+        lfoInc1L    = juce::MathConstants<float>::twoPi * 0.62f / fs;
+        lfoInc1R    = juce::MathConstants<float>::twoPi * 0.71f / fs;
+        lfoInc2L    = juce::MathConstants<float>::twoPi * 3.85f / fs;
+        lfoInc2R    = juce::MathConstants<float>::twoPi * 4.35f / fs;
+        baseDelay   = 0.0085f * fs;
+
+        wasActive = false;
+        reset();
+    }
+
+    void reset()
+    {
+        std::fill (ringStorage.begin(), ringStorage.end(), 0.0f);
+        writePos = 0;
+        postSmoothLpf.reset();
+        ph1L = 0.0f; ph1R = 1.4f;
+        ph2L = 0.7f; ph2R = 2.9f;
+        holdL = holdR = 0.0f;
+        srrCounter = 0.0f;
+        smCrush = smWarble = 0.0f;
+        smInit = false;
+    }
+
+    void processBuffer (juce::AudioBuffer<float>& buffer, bool enabled,
+                        float bitcrushAmt, float warbleAmt) noexcept
+    {
+        const float tCrush  = std::clamp (bitcrushAmt, 0.0f, 1.0f);
+        const float tWarble = std::clamp (warbleAmt,   0.0f, 1.0f);
+
+        if (! enabled || (tCrush <= 0.002f && tWarble <= 0.002f) || buffer.getNumChannels() < 2)
+        {
+            if (wasActive)
+            {
+                reset();
+                wasActive = false;
+            }
+            return;
+        }
+        wasActive = true;
+
+        const int numSamples = buffer.getNumSamples();
+        auto* L = buffer.getWritePointer (0);
+        auto* R = buffer.getWritePointer (1);
+
+        if (! smInit)
+        {
+            smCrush  = tCrush;
+            smWarble = tWarble;
+            smInit   = true;
+        }
+
+        const float fs = static_cast<float> (sr);
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        const bool doWarble = (tWarble > 0.002f || smWarble > 0.002f);
+        const bool doCrush  = (tCrush  > 0.002f || smCrush  > 0.002f);
+
+        float* bufL = ringStorage.data();
+        float* bufR = bufL + bufSize;
+        const size_t lMask = mask;
+        size_t wp = writePos;
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            smCrush  += smoothCoeff * (tCrush  - smCrush);
+            smWarble += smoothCoeff * (tWarble - smWarble);
+
+            float xL = L[i];
+            float xR = R[i];
+
+            // 1. VHS / Cyber Tape Warble (Wow + Flutter asimetrico L/R)
+            if (doWarble)
+            {
+                ph1L += lfoInc1L; if (ph1L >= twoPi) ph1L -= twoPi;
+                ph1R += lfoInc1R; if (ph1R >= twoPi) ph1R -= twoPi;
+                ph2L += lfoInc2L; if (ph2L >= twoPi) ph2L -= twoPi;
+                ph2R += lfoInc2R; if (ph2R >= twoPi) ph2R -= twoPi;
+
+                bufL[wp] = xL;
+                bufR[wp] = xR;
+
+                const float wDepth = (smWarble * smWarble * 0.0046f + smWarble * 0.0012f) * fs;
+                const float modL = (0.72f * CyberDspFast::fastSin (ph1L) + 0.28f * CyberDspFast::fastSin (ph2L)) * wDepth;
+                const float modR = (0.72f * CyberDspFast::fastSin (ph1R) + 0.28f * CyberDspFast::fastSin (ph2R)) * wDepth;
+
+                const float wL = readFrac (bufL, wp, lMask, baseDelay + modL);
+                const float wR = readFrac (bufR, wp, lMask, baseDelay + modR);
+
+                const float mixW = std::clamp (smWarble * 1.45f, 0.0f, 1.0f);
+                xL = xL + (wL - xL) * mixW;
+                xR = xR + (wR - xR) * mixW;
+                wp = (wp + 1) & lMask;
+            }
+
+            // 2. Bitcrush & Sample-Rate Reduction (16-bit -> 4-bit, SR -> ~1.9 kHz)
+            if (doCrush)
+            {
+                const float cCurve = smCrush * smCrush;
+                const float stepSamps = 1.0f + cCurve * (fs / 1950.0f);
+                srrCounter += 1.0f;
+                if (srrCounter >= stepSamps)
+                {
+                    srrCounter -= stepSamps;
+                    if (srrCounter >= stepSamps) srrCounter = 0.0f;
+
+                    const float bits = juce::jmap (smCrush, 0.0f, 1.0f, 14.0f, 3.8f);
+                    const float levels = CyberDspFast::fastExp2 (bits) * 0.5f;
+                    const float invLevels = 1.0f / std::max (2.0f, levels);
+
+                    holdL = std::round (std::clamp (xL, -1.5f, 1.5f) * levels) * invLevels;
+                    holdR = std::round (std::clamp (xR, -1.5f, 1.5f) * levels) * invLevels;
+                }
+
+                // Suavizado suave para que el bitcrush suene musical y no raspe en 20 kHz
+                const float crushBlend = std::clamp (smCrush * 1.35f, 0.0f, 1.0f);
+                const float cL = postSmoothLpf.processSample (0, holdL);
+                const float cR = postSmoothLpf.processSample (1, holdR);
+                xL = xL + (cL - xL) * crushBlend;
+                xR = xR + (cR - xR) * crushBlend;
+            }
+
+            L[i] = xL;
+            R[i] = xR;
+        }
+
+        writePos = wp;
+    }
+
+private:
+    inline float readFrac (const float* buf, size_t wp, size_t lMask, float delaySamples) const noexcept
+    {
+        const float d = std::clamp (delaySamples, 1.0f, static_cast<float> (bufSize - 4));
+        const auto dInt = static_cast<size_t> (d);
+        const float frac = d - static_cast<float> (dInt);
+        const size_t idx0 = (wp - dInt) & lMask;
+        const size_t idx1 = (idx0 - 1) & lMask;
+        return buf[idx0] + frac * (buf[idx1] - buf[idx0]);
+    }
+
+    double sr = 44100.0;
+    size_t bufSize = 2048, mask = 2047, writePos = 0;
+    std::vector<float> ringStorage;
+    StereoBiquad postSmoothLpf;
+
+    float smoothCoeff = 0.001f;
+    float lfoInc1L = 0.0001f, lfoInc1R = 0.0001f, lfoInc2L = 0.0005f, lfoInc2R = 0.0005f;
+    float ph1L = 0.0f, ph1R = 1.4f, ph2L = 0.7f, ph2R = 2.9f;
+    float baseDelay = 380.0f;
+    float holdL = 0.0f, holdR = 0.0f, srrCounter = 0.0f;
+    float smCrush = 0.0f, smWarble = 0.0f;
+    bool smInit = false, wasActive = false;
+};
+
+//==============================================================================
+// CyberDriveNonlinear (2x HQ en MIXING / 1x en TRACKING — 0 aliasing)
+// 0: Wavefolder (Cyber Synth) | 1: Industrial Fuzz (Asim) | 2: Dark VHS Tape
+//==============================================================================
+class CyberDriveStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        const double sr = sampleRate > 0.0 ? sampleRate : 88200.0;
+        const float fs = static_cast<float> (sr);
+        dcCoeff   = std::exp (-juce::MathConstants<float>::twoPi * 6.0f / fs);
+        highCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 7500.0f / fs);
+        reset();
+    }
+
+    void reset()
+    {
+        dcIn.fill (0.0f);
+        dcOut.fill (0.0f);
+        hiLp.fill (0.0f);
+    }
+
+    void processStereoBlock (float* L, float* R, size_t numSamples, int driveMode, float amount) noexcept
+    {
+        const float a = std::clamp (amount, 0.0f, 1.0f);
+        if (a <= 0.003f || numSamples == 0) return;
+
+        float* ptrs[2] { L, R };
+        const float lDcC = dcCoeff;
+        const float lHiC = highCoeff;
+        const float gc = std::sqrt (a);
+
+        if (driveMode == 0) // WAVEFOLDER (harmonicos cyberpunk brillantes)
+        {
+            const float gain  = 1.0f + a * 3.4f;
+            const float blend = std::clamp (a * 1.15f, 0.0f, 0.85f);
+            const float norm  = 1.0f / (1.0f + a * 0.45f);
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float lDcIn = dcIn[c], lDcOut = dcOut[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    const float folded = CyberDspFast::softWavefold (x * gain) * norm;
+                    const float y = x * (1.0f - blend) + folded * blend;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+            }
+        }
+        else if (driveMode == 1) // INDUSTRIAL FUZZ (saturacion asimetrica con cuerpo)
+        {
+            const float pre = 1.0f + gc * 4.8f;
+            const float bias = 0.24f * gc;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invNorm = 1.0f / (1.0f + gc * 1.65f);
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float lDcIn = dcIn[c], lDcOut = dcOut[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    const float y = (CyberDspFast::fastTanh (x * pre + bias) - bt) * invNorm;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+            }
+        }
+        else // 2: DARK VHS TAPE (calidez oscura con compresion suave de agudos)
+        {
+            const float pre = 1.0f + gc * 2.4f;
+            const float bias = 0.14f * gc;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invScale = 1.0f / (pre * std::max (0.3f, 1.0f - bt * bt));
+            const float darkMix = 0.32f * a;
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float lDcIn = dcIn[c], lDcOut = dcOut[c], lHi = hiLp[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    lHi += lHiC * (x - lHi);
+                    const float darkened = x - (x - lHi) * darkMix;
+                    const float y = (CyberDspFast::fastTanh (darkened * pre + bias) - bt) * invScale;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                dcIn[c] = lDcIn; dcOut[c] = lDcOut; hiLp[c] = lHi;
+            }
+        }
+    }
+
+private:
+    float dcCoeff = 0.9996f, highCoeff = 0.35f;
+    std::array<float, 2> dcIn {}, dcOut {}, hiLp {};
+};
+
+//==============================================================================
+// Rack Abajo Izquierda: LoFiGraphicEQ (6 Bandas Neon + HPF/LPF Resonantes)
+// + 4 Motores Lo-Fi "Under the Hood":
+//   0: Clean 2077 | 1: Cassette | 2: 12-Bit DAC | 3: Broken Radio
+//==============================================================================
+class LoFiGraphicEqLinear
+{
+public:
+    static constexpr int NumBands = 6;
+    static constexpr std::array<float, NumBands> BandFreqs { 60.0f, 220.0f, 750.0f, 2000.0f, 5000.0f, 12000.0f };
+
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        hpf.prepare (sr);
+        lpf.prepare (sr);
+        radioFocus.prepare (sr);
+        for (auto& b : bands) b.prepare (sr);
+        reset();
+    }
+
+    void reset()
+    {
+        hpf.reset();
+        lpf.reset();
+        radioFocus.reset();
+        for (auto& b : bands) b.reset();
+    }
+
+    void updateParameters (int eqMode, float hpfHz, float lpfHz, const std::array<float, NumBands>& bandDb)
+    {
+        currentMode = std::clamp (eqMode, 0, 3);
+
+        // Resonancia adaptada al caracter Lo-Fi
+        float filterQ = 0.78f;
+        if (currentMode == 1)      filterQ = 0.92f; // Cassette bump suave
+        else if (currentMode == 2) filterQ = 1.15f; // 12-Bit DAC resonante
+        else if (currentMode == 3) filterQ = 1.75f; // Broken Radio agresivo
+
+        if (hpfHz > 22.0f) hpf.setHighPass (hpfHz, filterQ);
+        else               hpf.setBypass();
+
+        if (lpfHz < 19600.0f) lpf.setLowPass (lpfHz, filterQ);
+        else                  lpf.setBypass();
+
+        if (currentMode == 3) // Broken Radio: realce nasal sutil de parlante pequeno
+            radioFocus.setBell (1450.0f, 2.4f, 1.35f);
+        else if (currentMode == 1) // Cassette: micro calidez en graves bajos
+            radioFocus.setLowShelf (95.0f, 0.9f, 0.70f);
+        else
+            radioFocus.setBypass();
+
+        // 6 bandas graficas (bajos y agudos como shelves suaves, 4 medios como bells)
+        const float qMid = (currentMode == 0) ? 1.35f : ((currentMode == 3) ? 1.70f : 1.15f);
+        bands[0].setLowShelf  (BandFreqs[0], bandDb[0], 0.72f);
+        bands[1].setBell      (BandFreqs[1], bandDb[1], qMid);
+        bands[2].setBell      (BandFreqs[2], bandDb[2], qMid);
+        bands[3].setBell      (BandFreqs[3], bandDb[3], qMid);
+        bands[4].setBell      (BandFreqs[4], bandDb[4], qMid);
+        bands[5].setHighShelf (BandFreqs[5], (currentMode == 1 ? bandDb[5] * 0.85f : bandDb[5]), 0.70f);
+
+        // Calcula intensidad del color Lo-Fi "under the hood" segun los faders empujados
+        float boostEnergy = 0.0f;
+        for (int i = 0; i < NumBands; ++i)
+            boostEnergy += std::max (0.0f, bandDb[static_cast<size_t> (i)]);
+        const float midHighBoost = std::max (0.0f, bandDb[2]) + std::max (0.0f, bandDb[3]) + std::max (0.0f, bandDb[4]);
+
+        if (currentMode == 0)
+            lofiDrive = 0.0f;
+        else if (currentMode == 1) // Cassette siempre aporta un piso calido + crece con faders
+            lofiDrive = std::clamp (0.18f + boostEnergy * 0.014f, 0.0f, 0.65f);
+        else if (currentMode == 2) // 12-Bit DAC crece al empujar medios/agudos
+            lofiDrive = std::clamp (0.22f + midHighBoost * 0.022f, 0.0f, 0.78f);
+        else // Broken Radio: saturacion de parlante presente
+            lofiDrive = std::clamp (0.34f + boostEnergy * 0.018f, 0.0f, 0.88f);
+    }
+
+    int getMode() const noexcept       { return currentMode; }
+    float getLofiDrive() const noexcept{ return lofiDrive; }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        hpf.processStereoBlock        (L, R, numSamples);
+        lpf.processStereoBlock        (L, R, numSamples);
+        radioFocus.processStereoBlock (L, R, numSamples);
+        for (auto& b : bands)
+            b.processStereoBlock (L, R, numSamples);
+    }
+
+private:
+    double sr = 44100.0;
+    int currentMode = 0;
+    float lofiDrive = 0.0f;
+    TptSvfStereo hpf, lpf, radioFocus;
+    std::array<TptSvfStereo, NumBands> bands;
+};
+
+// Etapa no-lineal Lo-Fi del EQ Grafico (corre a 2x HQ para 0 aliasing!)
+class LoFiEqColorStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        const double sr = sampleRate > 0.0 ? sampleRate : 88200.0;
+        const float fs = static_cast<float> (sr);
+        subSplitCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 210.0f  / fs);
+        hiSplitCoeff  = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 4800.0f / fs);
+        dcCoeff       = std::exp (-juce::MathConstants<float>::twoPi * 6.0f / fs);
+        reset();
+    }
+
+    void reset()
+    {
+        subState.fill (0.0f);
+        hiState.fill (0.0f);
+        dcIn.fill (0.0f);
+        dcOut.fill (0.0f);
+    }
+
+    void processStereoBlock (float* L, float* R, size_t numSamples, int eqMode, float drive) noexcept
+    {
+        if (eqMode == 0 || drive <= 0.002f || numSamples == 0) return;
+
+        float* ptrs[2] { L, R };
+        const float lSub = subSplitCoeff;
+        const float lHi  = hiSplitCoeff;
+        const float lDcC = dcCoeff;
+
+        if (eqMode == 1) // CASSETTE: saturacion de cinta calida + suavizado de 12k
+        {
+            const float g = 1.0f + drive * 1.65f;
+            const float bias = 0.09f * drive;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invScale = 1.0f / (g * std::max (0.3f, 1.0f - bt * bt));
+            const float hiSoft = 0.22f * drive;
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float sHi = hiState[c], lDcIn = dcIn[c], lDcOut = dcOut[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    sHi += lHi * (x - sHi);
+                    const float xSoft = x - (x - sHi) * hiSoft;
+                    const float y = (CyberDspFast::fastTanh (xSoft * g + bias) - bt) * invScale;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                hiState[c] = sHi; dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+            }
+        }
+        else if (eqMode == 2) // 12-BIT DAC: graves limpios (<210Hz) + textura SP-1200 en medios/agudos
+        {
+            const float levels = juce::jmap (drive, 0.0f, 1.0f, 140.0f, 28.0f);
+            const float invLevels = 1.0f / levels;
+            const float gritMix = 0.42f * drive;
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float sSub = subState[c], lDcIn = dcIn[c], lDcOut = dcOut[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    sSub += lSub * (x - sSub);
+                    const float hi = x - sSub;
+                    const float qHi = std::round (std::clamp (hi, -1.5f, 1.5f) * levels) * invLevels;
+                    const float y = sSub + hi + (qHi - hi) * gritMix;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                subState[c] = sSub; dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+            }
+        }
+        else // 3: BROKEN RADIO: micro-saturacion de parlante pequeno
+        {
+            const float g = 1.0f + drive * 2.8f;
+            const float bias = 0.16f * drive;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invNorm = 1.0f / (1.0f + drive * 1.15f);
+
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float* data = ptrs[c];
+                float sSub = subState[c], lDcIn = dcIn[c], lDcOut = dcOut[c];
+                for (size_t i = 0; i < numSamples; ++i)
+                {
+                    const float x = data[i];
+                    sSub += lSub * (x - sSub);
+                    const float midBand = x - sSub * 0.45f;
+                    const float y = (CyberDspFast::fastTanh (midBand * g + bias) - bt) * invNorm;
+                    const float dc = y - lDcIn + lDcC * lDcOut;
+                    lDcIn = y; lDcOut = dc;
+                    data[i] = dc;
+                }
+                subState[c] = sSub; dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+            }
+        }
+    }
+
+private:
+    float subSplitCoeff = 0.015f, hiSplitCoeff = 0.25f, dcCoeff = 0.9996f;
+    std::array<float, 2> subState {}, hiState {}, dcIn {}, dcOut {};
+};
+
+//==============================================================================
+// Rack Abajo Centro: CyberDynamicsStage (1x — Bloques + Auto-Gain RMS en OTT)
+// 0: OTT Dark (3-Band Up/Down) | 1: VCA Smash (Bus) | 2: Gate / Slicer
+//==============================================================================
+class CyberDynamicsStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const float fs = static_cast<float> (sr);
+
+        xover.prepare (sr, 180.0f, 2400.0f);
+        scHpf.prepare (sr);
+        scHpf.setHighPass (115.0f, 0.7071f);
+
+        static constexpr std::array<float, 3> atkMs { 13.0f, 7.5f, 4.8f };
+        static constexpr std::array<float, 3> relMs { 155.0f, 100.0f, 92.0f };
+        for (size_t b = 0; b < 3; ++b)
+        {
+            bandAtk[b] = std::exp (-1.0f / (0.001f * atkMs[b] * fs));
+            bandRel[b] = std::exp (-1.0f / (0.001f * relMs[b] * fs));
+        }
+
+        bandRmsCoeff = 1.0f - std::exp (-1.0f / (0.035f * fs));
+        agcRmsCoeff  = 1.0f - std::exp (-1.0f / (0.180f * fs));
+        agcSmCoeff   = 1.0f - std::exp (-1.0f / (0.220f * fs));
+
+        vcaAtk  = std::exp (-1.0f / (0.006f * fs));
+        vcaRel  = std::exp (-1.0f / (0.085f * fs));
+        gateAtk = 1.0f - std::exp (-1.0f / (0.0020f * fs));
+        gateRel = 1.0f - std::exp (-1.0f / (0.0550f * fs));
+        parAtk  = std::exp (-1.0f / (0.0004f * fs));
+        parRel  = std::exp (-1.0f / (0.0500f * fs));
+
+        reset();
+    }
+
+    void reset()
+    {
+        xover.reset();
+        scHpf.reset();
+        for (size_t b = 0; b < 3; ++b)
+        {
+            bandEnv[b].fill (0.0f);
+            bandRmsSq[b].fill (0.0f);
+        }
+        preRmsSq = postRmsSq = autoTrimDb = 0.0f;
+        vcaEnv.fill (0.0f);
+        gateEnv.fill (0.0f);
+        gateGain.fill (1.0f);
+        parEnv = 0.0f;
+        gainReductionDb.store (0.0f);
+    }
+
+    void configure (int compType, float thresholdDb, bool useScFilter, bool linkStereo)
+    {
+        const int nextModel = std::clamp (compType, 0, 2);
+        if (nextModel != model)
+        {
+            preRmsSq = postRmsSq = autoTrimDb = 0.0f;
+            gateGain.fill (1.0f);
+        }
+        model = nextModel;
+        threshDb = std::clamp (thresholdDb, -48.0f, 0.0f);
+        scFilterOn = useScFilter;
+        stereoLinked = linkStereo;
+    }
+
+    void processStereoBlock (float* L, float* R, int numSamples, float wetMix, float& frameMaxGr) noexcept
+    {
+        if (model == 1)
+        {
+            processVcaSmashBlock (L, R, numSamples, wetMix, frameMaxGr);
+            return;
+        }
+        if (model == 2)
+        {
+            processGateSlicerBlock (L, R, numSamples, wetMix, frameMaxGr);
+            return;
+        }
+
+        // 0: OTT DARK (3-Band Up/Down con Auto-Gain RMS inteligente)
+        static constexpr std::array<float, 3> bandTrimDb   {  0.0f, -1.0f, -1.8f };
+        static constexpr std::array<float, 3> maxUpBoostDb {  6.8f,  7.5f,  4.8f };
+        constexpr float kneeDb = 6.0f;
+        const float dryMix = 1.0f - wetMix;
+        const bool doLink  = stereoLinked;
+        const bool doScFlt = scFilterOn;
+        float maxGr = frameMaxGr;
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = L[i];
+            const float inR = R[i];
+
+            float lowL = 0.0f, midL = 0.0f, hiL = 0.0f;
+            float lowR = 0.0f, midR = 0.0f, hiR = 0.0f;
+            xover.processSample (0, inL, lowL, midL, hiL);
+            xover.processSample (1, inR, lowR, midR, hiR);
+
+            std::array<float, 3> bL { lowL, midL, hiL };
+            std::array<float, 3> bR { lowR, midR, hiR };
+
+            float maxBandGr = 0.0f;
+
+            for (size_t b = 0; b < 3; ++b)
+            {
+                const bool lowProt = (b == 0 && doScFlt);
+                const float downThresh = threshDb + bandTrimDb[b] + (lowProt ? 4.0f : 0.0f);
+                const float upThresh   = downThresh - 10.0f;
+
+                auto calcGainDb = [&] (float level) noexcept -> float
+                {
+                    const float db = CyberDspFast::fastGainToDb (level + 1.0e-6f);
+                    float deltaDb = 0.0f;
+
+                    const float diff = db - downThresh;
+                    float over = 0.0f;
+                    if (2.0f * diff >= -kneeDb)
+                    {
+                        if (2.0f * std::abs (diff) <= kneeDb)
+                            over = (diff + kneeDb * 0.5f) * (diff + kneeDb * 0.5f) / (2.0f * kneeDb);
+                        else
+                            over = diff;
+                    }
+                    if (over > 0.0f)
+                    {
+                        const float ratio = lowProt ? 2.8f : 4.8f;
+                        deltaDb -= over * (1.0f - 1.0f / ratio);
+                    }
+                    if (! lowProt && db < upThresh && db > -56.0f)
+                    {
+                        const float under = upThresh - db;
+                        const float gate  = std::clamp ((db + 56.0f) / 10.0f, 0.0f, 1.0f);
+                        deltaDb += std::min (under * 0.44f, maxUpBoostDb[b]) * gate;
+                    }
+                    float makeup = std::clamp ((-downThresh - 8.0f) * 0.36f, 0.0f, 10.0f);
+                    if (lowProt) makeup *= 0.60f;
+                    return deltaDb + makeup;
+                };
+
+                if (doLink)
+                {
+                    const float detPk = std::max (std::abs (bL[b]), std::abs (bR[b]));
+                    const float coeff = (detPk > bandEnv[b][0]) ? bandAtk[b] : bandRel[b];
+                    bandEnv[b][0] = coeff * bandEnv[b][0] + (1.0f - coeff) * detPk;
+                    bandEnv[b][1] = bandEnv[b][0];
+
+                    const float sq = 0.5f * (bL[b] * bL[b] + bR[b] * bR[b]);
+                    bandRmsSq[b][0] += bandRmsCoeff * (sq - bandRmsSq[b][0]);
+                    bandRmsSq[b][1]  = bandRmsSq[b][0];
+
+                    const float detHyb = 0.55f * std::sqrt (std::max (0.0f, bandRmsSq[b][0])) + 0.45f * bandEnv[b][0];
+                    const float gDb    = calcGainDb (detHyb);
+                    const float gLin   = CyberDspFast::fastDbToGain (gDb);
+                    bL[b] *= gLin;
+                    bR[b] *= gLin;
+                    if (-gDb > maxBandGr) maxBandGr = -gDb;
+                }
+                else
+                {
+                    const float detPkL = std::abs (bL[b]);
+                    const float detPkR = std::abs (bR[b]);
+                    bandEnv[b][0] = ((detPkL > bandEnv[b][0]) ? bandAtk[b] : bandRel[b]) * bandEnv[b][0]
+                                  + (1.0f - ((detPkL > bandEnv[b][0]) ? bandAtk[b] : bandRel[b])) * detPkL;
+                    bandEnv[b][1] = ((detPkR > bandEnv[b][1]) ? bandAtk[b] : bandRel[b]) * bandEnv[b][1]
+                                  + (1.0f - ((detPkR > bandEnv[b][1]) ? bandAtk[b] : bandRel[b])) * detPkR;
+
+                    bandRmsSq[b][0] += bandRmsCoeff * (bL[b] * bL[b] - bandRmsSq[b][0]);
+                    bandRmsSq[b][1] += bandRmsCoeff * (bR[b] * bR[b] - bandRmsSq[b][1]);
+
+                    const float gDbL = calcGainDb (0.55f * std::sqrt (std::max (0.0f, bandRmsSq[b][0])) + 0.45f * bandEnv[b][0]);
+                    const float gDbR = calcGainDb (0.55f * std::sqrt (std::max (0.0f, bandRmsSq[b][1])) + 0.45f * bandEnv[b][1]);
+                    bL[b] *= CyberDspFast::fastDbToGain (gDbL);
+                    bR[b] *= CyberDspFast::fastDbToGain (gDbR);
+                    const float gr = std::max (-gDbL, -gDbR);
+                    if (gr > maxBandGr) maxBandGr = gr;
+                }
+            }
+
+            // Recombinacion LR2 + ligero acento dark (-0.7 dB en high band)
+            float compL = bL[0] - bL[1] + bL[2] * 0.92f;
+            float compR = bR[0] - bR[1] + bR[2] * 0.92f;
+
+            const float inEnergy   = 0.5f * (inL * inL + inR * inR);
+            const float postEnergy = 0.5f * (compL * compL + compR * compR);
+            preRmsSq  += agcRmsCoeff * (inEnergy   - preRmsSq);
+            postRmsSq += agcRmsCoeff * (postEnergy - postRmsSq);
+
+            const float preRms = std::sqrt (std::max (0.0f, preRmsSq));
+            if (preRms > 0.0063f)
+            {
+                const float postRms  = std::sqrt (std::max (0.0f, postRmsSq));
+                const float ratioDb  = CyberDspFast::fastGainToDb ((preRms + 1.0e-6f) / (postRms + 1.0e-6f)) + 0.4f;
+                const float wantTrim = std::clamp (ratioDb, -2.5f, 12.5f);
+                autoTrimDb += agcSmCoeff * (wantTrim - autoTrimDb);
+            }
+
+            const float trimLin = CyberDspFast::fastDbToGain (autoTrimDb);
+            L[i] = inL * dryMix + (compL * trimLin) * wetMix;
+            R[i] = inR * dryMix + (compR * trimLin) * wetMix;
+
+            if (maxBandGr > maxGr) maxGr = maxBandGr;
+        }
+        frameMaxGr = maxGr;
+    }
+
+    void processParallelCrushBlock (float* L, float* R, int numSamples, float amount) noexcept
+    {
+        if (amount <= 0.001f) return;
+        float lEnv = parEnv;
+        const float lAtk = parAtk, lRel = parRel;
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = L[i];
+            const float inR = R[i];
+            const float det = std::max (std::abs (inL), std::abs (inR));
+            const float c = (det > lEnv) ? lAtk : lRel;
+            lEnv = c * lEnv + (1.0f - c) * det;
+
+            const float db = CyberDspFast::fastGainToDb (lEnv + 1.0e-6f);
+            const float over = std::max (0.0f, db - (-24.0f));
+            const float grDb = over * (1.0f - 1.0f / 12.0f);
+            const float gLin = CyberDspFast::fastDbToGain (-grDb + 6.0f);
+
+            const float pL = CyberDspFast::fastTanh (inL * gLin * 0.94f) / 0.94f;
+            const float pR = CyberDspFast::fastTanh (inR * gLin * 0.94f) / 0.94f;
+            L[i] = inL + (pL - inL) * amount;
+            R[i] = inR + (pR - inR) * amount;
+        }
+        parEnv = lEnv;
+    }
+
+    void publishGr (float maxGr) noexcept { gainReductionDb.store (std::clamp (maxGr, 0.0f, 24.0f), std::memory_order_relaxed); }
+    float getGainReductionDb() const { return gainReductionDb.load (std::memory_order_relaxed); }
+
+private:
+    void processVcaSmashBlock (float* L, float* R, int numSamples, float wetMix, float& frameMaxGr) noexcept
+    {
+        constexpr float ratio = 5.0f;
+        constexpr float kneeDb = 4.5f;
+        const float makeupLin = CyberDspFast::fastDbToGain (std::clamp ((-threshDb - 10.0f) * 0.36f, 0.0f, 10.5f));
+        const float dryMix = 1.0f - wetMix;
+        const bool doSc = scFilterOn;
+        const bool doLink = stereoLinked;
+        float maxGr = frameMaxGr;
+
+        auto calcGr = [&] (int ch, float level) noexcept -> float
+        {
+            const auto c = static_cast<size_t> (ch & 1);
+            const float coeff = (level > vcaEnv[c]) ? vcaAtk : vcaRel;
+            vcaEnv[c] = coeff * vcaEnv[c] + (1.0f - coeff) * level;
+
+            const float db = CyberDspFast::fastGainToDb (vcaEnv[c] + 1.0e-6f);
+            const float diff = db - threshDb;
+            float over = 0.0f;
+            if (2.0f * diff >= -kneeDb)
+            {
+                if (2.0f * std::abs (diff) <= kneeDb)
+                    over = (diff + kneeDb * 0.5f) * (diff + kneeDb * 0.5f) / (2.0f * kneeDb);
+                else
+                    over = diff;
+            }
+            return over * (1.0f - 1.0f / ratio);
+        };
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = L[i];
+            const float inR = R[i];
+            const float detL = doSc ? scHpf.processSample (0, inL) : inL;
+            const float detR = doSc ? scHpf.processSample (1, inR) : inR;
+
+            float grL = 0.0f, grR = 0.0f;
+            if (doLink)
+            {
+                grL = grR = calcGr (0, std::max (std::abs (detL), std::abs (detR)));
+                vcaEnv[1] = vcaEnv[0];
+            }
+            else
+            {
+                grL = calcGr (0, std::abs (detL));
+                grR = calcGr (1, std::abs (detR));
+            }
+
+            const float cL = inL * CyberDspFast::fastDbToGain (-grL) * makeupLin;
+            const float cR = inR * CyberDspFast::fastDbToGain (-grR) * makeupLin;
+            L[i] = inL * dryMix + cL * wetMix;
+            R[i] = inR * dryMix + cR * wetMix;
+
+            const float m = std::max (grL, grR);
+            if (m > maxGr) maxGr = m;
+        }
+        frameMaxGr = maxGr;
+    }
+
+    void processGateSlicerBlock (float* L, float* R, int numSamples, float wetMix, float& frameMaxGr) noexcept
+    {
+        const float openThreshLin = CyberDspFast::fastDbToGain (threshDb - 6.0f);
+        const float closeThreshLin = openThreshLin * 0.70f;
+        const float dryMix = 1.0f - wetMix;
+        const bool doSc = scFilterOn;
+        const bool doLink = stereoLinked;
+        float maxGr = frameMaxGr;
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = L[i];
+            const float inR = R[i];
+            const float detL = std::abs (doSc ? scHpf.processSample (0, inL) : inL);
+            const float detR = std::abs (doSc ? scHpf.processSample (1, inR) : inR);
+
+            if (doLink)
+            {
+                const float det = std::max (detL, detR);
+                gateEnv[0] += ((det > gateEnv[0]) ? gateAtk : gateRel) * (det - gateEnv[0]);
+                const float targetG = (gateEnv[0] >= openThreshLin) ? 1.0f
+                                    : ((gateEnv[0] <= closeThreshLin) ? 0.02f
+                                       : juce::jmap (gateEnv[0], closeThreshLin, openThreshLin, 0.02f, 1.0f));
+                gateGain[0] += ((targetG > gateGain[0]) ? gateAtk : gateRel) * (targetG - gateGain[0]);
+                gateGain[1] = gateGain[0];
+            }
+            else
+            {
+                gateEnv[0] += ((detL > gateEnv[0]) ? gateAtk : gateRel) * (detL - gateEnv[0]);
+                gateEnv[1] += ((detR > gateEnv[1]) ? gateAtk : gateRel) * (detR - gateEnv[1]);
+                const float tL = (gateEnv[0] >= openThreshLin) ? 1.0f : ((gateEnv[0] <= closeThreshLin) ? 0.02f
+                               : juce::jmap (gateEnv[0], closeThreshLin, openThreshLin, 0.02f, 1.0f));
+                const float tR = (gateEnv[1] >= openThreshLin) ? 1.0f : ((gateEnv[1] <= closeThreshLin) ? 0.02f
+                               : juce::jmap (gateEnv[1], closeThreshLin, openThreshLin, 0.02f, 1.0f));
+                gateGain[0] += ((tL > gateGain[0]) ? gateAtk : gateRel) * (tL - gateGain[0]);
+                gateGain[1] += ((tR > gateGain[1]) ? gateAtk : gateRel) * (tR - gateGain[1]);
+            }
+
+            L[i] = inL * (dryMix + gateGain[0] * wetMix);
+            R[i] = inR * (dryMix + gateGain[1] * wetMix);
+
+            const float minG = std::min (gateGain[0], gateGain[1]);
+            const float grDb = std::clamp (-CyberDspFast::fastGainToDb (minG + 1.0e-5f), 0.0f, 24.0f);
+            if (grDb > maxGr) maxGr = grDb;
+        }
+        frameMaxGr = maxGr;
+    }
+
+    double sr = 44100.0;
+    int model = 0;
+    float threshDb = -16.0f;
+    bool scFilterOn = false, stereoLinked = true;
+
+    LR2ThreeBandStereo xover;
+    StereoBiquad scHpf;
+    std::array<float, 3> bandAtk {}, bandRel {};
+    std::array<std::array<float, 2>, 3> bandEnv {};
+    std::array<std::array<float, 2>, 3> bandRmsSq {};
+    float bandRmsCoeff = 0.001f, agcRmsCoeff = 0.0002f, agcSmCoeff = 0.0001f;
+    float preRmsSq = 0.0f, postRmsSq = 0.0f, autoTrimDb = 0.0f;
+
+    float vcaAtk = 0.98f, vcaRel = 0.999f;
+    std::array<float, 2> vcaEnv { 0.0f, 0.0f };
+    float gateAtk = 0.01f, gateRel = 0.001f;
+    std::array<float, 2> gateEnv { 0.0f, 0.0f }, gateGain { 1.0f, 1.0f };
+    float parAtk = 0.95f, parRel = 0.998f, parEnv = 0.0f;
+    std::atomic<float> gainReductionDb { 0.0f };
+};
+
+//==============================================================================
+// Voicing liviano de Gabinetes y Monitores (Guitar Cab Mono/Stereo, Bass/808, Monitors)
+//==============================================================================
+class CyberSourceVoicing
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        for (int i = 0; i < 4; ++i) filt[static_cast<size_t> (i)].prepare (sr);
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto& f : filt) f.reset();
+    }
+
+    void configure (int sourceIdx, float offAxisNorm)
+    {
+        active = false;
+        stereoSpread = 0.0f;
+        for (auto& f : filt) f.setBypass();
+
+        const float offAx = std::clamp (offAxisNorm, 0.0f, 1.0f);
+        if (sourceIdx == 3) // Cyber Monitors
+        {
+            active = true;
+            filt[0].setHighPass (38.0f, 0.72f);
+            filt[1].setPeak     (68.0f, 1.4f, 1.3f);
+            filt[2].setPeak     (2900.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.6f, 0.2f), 1.0f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 17500.0f, 11500.0f), 0.72f);
+        }
+        else if (sourceIdx == 4 || sourceIdx == 5) // Guitar Cab Mono / Stereo
+        {
+            active = true;
+            stereoSpread = (sourceIdx == 5) ? 0.30f : 0.0f;
+            filt[0].setHighPass (85.0f, 0.82f);
+            filt[1].setPeak     (120.0f, 2.8f, 1.8f);
+            filt[2].setPeak     (2300.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.2f, 0.6f), 1.45f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 5900.0f, 3600.0f), 0.82f);
+        }
+        else if (sourceIdx == 6) // Bass / 808 Sub Rig
+        {
+            active = true;
+            filt[0].setHighPass (30.0f, 0.78f);
+            filt[1].setPeak     (62.0f, 3.0f, 1.35f);
+            filt[2].setPeak     (760.0f, 2.2f, 1.30f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 4600.0f, 2600.0f), 0.80f);
+        }
+    }
+
+    void processBuffer (juce::AudioBuffer<float>& buffer) noexcept
+    {
+        if (! active || buffer.getNumChannels() < 2) return;
+        const int n = buffer.getNumSamples();
+        auto* L = buffer.getWritePointer (0);
+        auto* R = buffer.getWritePointer (1);
+
+        for (auto& f : filt)
+            f.processStereoBlock (L, R, n);
+
+        if (stereoSpread > 0.001f)
+        {
+            const float sideMul = 1.0f + stereoSpread;
+            for (int i = 0; i < n; ++i)
+            {
+                const float mid  = 0.5f * (L[i] + R[i]);
+                const float side = 0.5f * (L[i] - R[i]) * sideMul;
+                L[i] = mid + side;
+                R[i] = mid - side;
+            }
+        }
+    }
+
+private:
+    double sr = 44100.0;
+    bool active = false;
+    float stereoSpread = 0.0f;
+    std::array<StereoBiquad, 4> filt;
+};
+
+//==============================================================================
+// CyberConsoleChain (Arquitectura 2x HQ Inteligente — Ultra bajo CPU)
+// Solo las etapas no-lineales (CyberDrive + LoFi EQ Color) corren a 2x HQ!
+//==============================================================================
+class CyberConsoleChain
+{
+public:
+    CyberConsoleChain()
+        : oversampling (2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true)
+    {}
+
+    void prepare (double baseSampleRate, int maxBlockSize)
+    {
+        oversampling.initProcessing (static_cast<size_t> (maxBlockSize));
+        const double osRate = baseSampleRate * 2.0;
+
+        bypassLatencySamples = std::max (0, static_cast<int> (oversampling.getLatencyInSamples()));
+        bypassDelayL.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
+        bypassDelayR.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
+        bypassWritePos = 0;
+
+        eqLin1x.prepare (baseSampleRate);
+        dyn1x.prepare   (baseSampleRate);
+
+        drive2x.prepare   (osRate);
+        drive1x.prepare   (baseSampleRate);
+        eqColor2x.prepare (osRate);
+        eqColor1x.prepare (baseSampleRate);
+
+        hqInitialized = false;
+        wasBypassedHq = false;
+        reset();
+    }
+
+    void reset()
+    {
+        oversampling.reset();
+        std::fill (bypassDelayL.begin(), bypassDelayL.end(), 0.0f);
+        std::fill (bypassDelayR.begin(), bypassDelayR.end(), 0.0f);
+        bypassWritePos = 0;
+        eqLin1x.reset();
+        dyn1x.reset();
+        drive2x.reset();   drive1x.reset();
+        eqColor2x.reset(); eqColor1x.reset();
+        activeGrDb.store (0.0f);
+    }
+
+    int getOversampledLatencySamples() const
+    {
+        return static_cast<int> (oversampling.getLatencyInSamples());
+    }
+
+    float getMainCompGrDb() const { return activeGrDb.load (std::memory_order_relaxed); }
+
+    void updateEq (int eqMode, float hpfHz, float lpfHz, const std::array<float, 6>& bandDb)
+    {
+        eqLin1x.updateParameters (eqMode, hpfHz, lpfHz, bandDb);
+    }
+
+    void configureDynamics (int compType, float thresholdDb, bool useScFilter, bool linkStereo)
+    {
+        dyn1x.configure (compType, thresholdDb, useScFilter, linkStereo);
+    }
+
+    struct ChainSettings
+    {
+        bool hqOversampling = true;
+        int routingOrder = 0; // 0: EQ -> Comp, 1: Comp -> EQ
+        bool eqOn = true;
+        bool compOn = true;
+        float compMix = 0.40f;
+        bool parallelOn = false;
+        float parallelAmount = 0.35f;
+        int driveMode = 0;
+        float driveAmount = 0.20f;
+    };
+
+    void processBlock (juce::AudioBuffer<float>& buffer, const ChainSettings& s)
+    {
+        if (buffer.getNumChannels() < 2 || buffer.getNumSamples() <= 0) return;
+
+        if (! hqInitialized)
+        {
+            lastHqActive = s.hqOversampling;
+            hqInitialized = true;
+        }
+        else if (s.hqOversampling != lastHqActive)
+        {
+            oversampling.reset();
+            drive2x.reset();   drive1x.reset();
+            eqColor2x.reset(); eqColor1x.reset();
+            lastHqActive = s.hqOversampling;
+        }
+
+        const bool driveActive    = (s.driveAmount > 0.003f);
+        const int  eqMode         = eqLin1x.getMode();
+        const float eqLofiAmt     = s.eqOn ? eqLin1x.getLofiDrive() : 0.0f;
+        const bool eqColorActive  = (eqLofiAmt > 0.002f && eqMode > 0);
+        const bool parallelActive = s.parallelOn && (s.parallelAmount > 0.001f);
+        const bool compBeforeEq   = (s.routingOrder == 1);
+
+        const int n = buffer.getNumSamples();
+        auto* ptrL = buffer.getWritePointer (0);
+        auto* ptrR = buffer.getWritePointer (1);
+
+        auto runEqLinear1x = [&] ()
+        {
+            if (s.eqOn)
+                eqLin1x.processStereoBlock (ptrL, ptrR, n);
+        };
+
+        auto runDynamics1x = [&] ()
+        {
+            if (! (s.compOn || parallelActive))
+            {
+                activeGrDb.store (0.0f, std::memory_order_relaxed);
+                return;
+            }
+            float maxGr = 0.0f;
+            if (s.compOn)
+                dyn1x.processStereoBlock (ptrL, ptrR, n, s.compMix, maxGr);
+            if (parallelActive)
+                dyn1x.processParallelCrushBlock (ptrL, ptrR, n, s.parallelAmount);
+            dyn1x.publishGr (maxGr);
+            activeGrDb.store (maxGr, std::memory_order_relaxed);
+        };
+
+        auto runNonlinearStage = [&] ()
+        {
+            if (! (driveActive || eqColorActive))
+            {
+                if (s.hqOversampling && bypassLatencySamples > 0)
+                {
+                    if (! wasBypassedHq)
+                    {
+                        std::fill (bypassDelayL.begin(), bypassDelayL.end(), 0.0f);
+                        std::fill (bypassDelayR.begin(), bypassDelayR.end(), 0.0f);
+                        bypassWritePos = 0;
+                        wasBypassedHq = true;
+                    }
+                    const size_t len = bypassDelayL.size();
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const size_t readPos = (bypassWritePos + len - static_cast<size_t> (bypassLatencySamples)) % len;
+                        bypassDelayL[bypassWritePos] = ptrL[i];
+                        bypassDelayR[bypassWritePos] = ptrR[i];
+                        ptrL[i] = bypassDelayL[readPos];
+                        ptrR[i] = bypassDelayR[readPos];
+                        bypassWritePos = (bypassWritePos + 1) % len;
+                    }
+                }
+                return;
+            }
+
+            if (s.hqOversampling)
+            {
+                if (wasBypassedHq)
+                {
+                    oversampling.reset();
+                    wasBypassedHq = false;
+                }
+                juce::dsp::AudioBlock<float> block (buffer);
+                auto upBlock = oversampling.processSamplesUp (block);
+                auto* uL = upBlock.getChannelPointer (0);
+                auto* uR = upBlock.getChannelPointer (1);
+                const size_t upN = upBlock.getNumSamples();
+
+                if (driveActive)
+                    drive2x.processStereoBlock (uL, uR, upN, s.driveMode, s.driveAmount);
+                if (eqColorActive)
+                    eqColor2x.processStereoBlock (uL, uR, upN, eqMode, eqLofiAmt);
+
+                oversampling.processSamplesDown (block);
+            }
+            else
+            {
+                const auto uN = static_cast<size_t> (n);
+                if (driveActive)
+                    drive1x.processStereoBlock (ptrL, ptrR, uN, s.driveMode, s.driveAmount);
+                if (eqColorActive)
+                    eqColor1x.processStereoBlock (ptrL, ptrR, uN, eqMode, eqLofiAmt);
+            }
+        };
+
+        if (compBeforeEq)
+        {
+            runDynamics1x();
+            runEqLinear1x();
+            runNonlinearStage();
+        }
+        else
+        {
+            runEqLinear1x();
+            runNonlinearStage();
+            runDynamics1x();
+        }
+    }
+
+private:
+    juce::dsp::Oversampling<float> oversampling;
+    std::vector<float> bypassDelayL, bypassDelayR;
+    int bypassLatencySamples = 0;
+    size_t bypassWritePos = 0;
+    bool wasBypassedHq = false;
+
+    LoFiGraphicEqLinear eqLin1x;
+    CyberDynamicsStage dyn1x;
+
+    CyberDriveStage drive2x, drive1x;
+    LoFiEqColorStage eqColor2x, eqColor1x;
+
+    bool hqInitialized = false;
+    bool lastHqActive = true;
+    std::atomic<float> activeGrDb { 0.0f };
+};
