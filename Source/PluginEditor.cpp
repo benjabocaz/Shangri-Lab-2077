@@ -683,6 +683,39 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
     return target;
 }
 
+const juce::Image& Shared2077Assets::getOrCreateStageRoomBg (int roomIdx, int width, int height)
+{
+    const size_t idx = static_cast<size_t> (std::clamp (roomIdx, 0, 1));
+    const int w = std::max (1, width);
+    const int h = std::max (1, height);
+
+    if (stageRoomCache[idx].isValid() && stageRoomW[idx] == w && stageRoomH[idx] == h)
+        return stageRoomCache[idx];
+
+    const juce::Image& activeRoom = (idx != 0)
+        ? (underworldImg.isValid() ? underworldImg : neonAlleyImg)
+        : (neonAlleyImg.isValid()  ? neonAlleyImg  : underworldImg);
+
+    if (activeRoom.isValid())
+    {
+        constexpr int retinaScale = 2;
+        stageRoomCache[idx] = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, false);
+        juce::Graphics bgG (stageRoomCache[idx]);
+        bgG.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        bgG.drawImage (activeRoom,
+                       juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (w * retinaScale), static_cast<float> (h * retinaScale)),
+                       juce::RectanglePlacement::fillDestination);
+    }
+    else
+    {
+        stageRoomCache[idx] = {};
+    }
+
+    stageRoomW[idx] = w;
+    stageRoomH[idx] = h;
+    return stageRoomCache[idx];
+}
+
 //==============================================================================
 // Cyber2077LookAndFeel
 //==============================================================================
@@ -1244,36 +1277,11 @@ void Cyber4MicStagePad::paint (juce::Graphics& g)
 
     const int targetW = std::max (1, static_cast<int> (std::round (area.getWidth())));
     const int targetH = std::max (1, static_cast<int> (std::round (area.getHeight())));
+    const auto& roomBgImg = assets->getOrCreateStageRoomBg (roomIdx, targetW, targetH);
 
-    if (! cachedRoomBg.isValid() || cachedRoomIdx != roomIdx || cachedBgW != targetW || cachedBgH != targetH)
+    if (roomBgImg.isValid())
     {
-        juce::Image activeRoom = underworld
-            ? (assets->underworldImg.isValid() ? assets->underworldImg : assets->neonAlleyImg)
-            : (assets->neonAlleyImg.isValid()  ? assets->neonAlleyImg  : assets->underworldImg);
-
-        if (activeRoom.isValid())
-        {
-            constexpr int retinaScale = 2;
-            cachedRoomBg = juce::Image (juce::Image::RGB, targetW * retinaScale, targetH * retinaScale, false);
-            juce::Graphics bgG (cachedRoomBg);
-            bgG.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-            bgG.drawImage (activeRoom,
-                           juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (targetW * retinaScale), static_cast<float> (targetH * retinaScale)),
-                           juce::RectanglePlacement::fillDestination);
-        }
-        else
-        {
-            cachedRoomBg = {};
-        }
-
-        cachedRoomIdx = roomIdx;
-        cachedBgW     = targetW;
-        cachedBgH     = targetH;
-    }
-
-    if (cachedRoomBg.isValid())
-    {
-        g.drawImage (cachedRoomBg, area, juce::RectanglePlacement::stretchToFit);
+        g.drawImage (roomBgImg, area, juce::RectanglePlacement::stretchToFit);
         const float dimAlpha = ! roomIsOn ? 0.72f : (freezeOn ? 0.14f : 0.18f);
         g.setColour ((freezeOn ? juce::Colour (0xff061d29) : juce::Colour (0xff060a12)).withAlpha (dimAlpha));
         g.fillRect (area);
