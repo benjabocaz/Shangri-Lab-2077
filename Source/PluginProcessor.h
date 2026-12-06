@@ -57,7 +57,7 @@ private:
     double queryHostBpm() const noexcept;
     void updateFiltersAndChain (bool force = false);
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
-    void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, double hostBpm);
+    void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, double hostBpm, juce::AudioBuffer<float>* mainTapOut = nullptr);
     void processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode);
     void processCyberFxStage (juce::AudioBuffer<float>& buffer, bool sideOnly);
     void processGlitchStage (const juce::AudioBuffer<float>& feedBuffer,
