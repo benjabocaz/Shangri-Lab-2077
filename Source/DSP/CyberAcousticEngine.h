@@ -220,7 +220,6 @@ public:
         using F4 = Simd4::Float4;
         constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
-        // Transicion suave de FREEZE sin clicks
         const float targetFrz = freezeOn ? 1.0f : 0.0f;
         smFreeze += freezeCoeff * (targetFrz - smFreeze);
         if (std::abs (targetFrz - smFreeze) < 1.0e-5f) smFreeze = targetFrz;
@@ -415,21 +414,25 @@ private:
 };
 
 //==============================================================================
-// Pitch Shifter Estereo de 2 Grano Hann Solapados (Amplitud Constante sin Clicks)
-// Usado en: Atril 2 HARMONIZER (Normal: +1 Oct / +5th / Detune | FLIP: -1 Oct Sub)
-//           y en el Rack Derecho (Dark Shimmer Hall)
+// Pitch Shifter Estereo de 2 Granos Hann Solapados (Amplitud Constante sin Clicks)
+// Usado en:
+// - Atril 2 HARMONIZER (DETUNE Discord & FLIP -1 OCT SUB)
+// - Atriles 3 & 4 FAR L/R (MicroShift Anti-Comb-Filtering L/R!)
+// - Rack Derecho (Octave Shimmer Delay & Dark Shimmer Hall)
 //==============================================================================
 class DualTapPitchShifter
 {
 public:
-    void prepare (double sampleRate, float windowMs = 46.0f)
+    void prepare (double sampleRate, float windowMs = 46.0f, float initPhaseL = 0.0f, float initPhaseR = 0.50f)
     {
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         const float fs = static_cast<float> (sr);
         winSamples = std::max (256.0f, windowMs * 0.001f * fs);
         invWin     = 1.0f / winSamples;
+        seedPhaseL = initPhaseL;
+        seedPhaseR = initPhaseR;
 
-        const size_t needed = static_cast<size_t> (winSamples * 2.2f) + 128;
+        const size_t needed = static_cast<size_t> (winSamples * 2.15f) + 64;
         bufSize = 1;
         while (bufSize < needed) bufSize <<= 1;
         mask = bufSize - 1;
@@ -441,8 +444,8 @@ public:
     {
         std::fill (storage.begin(), storage.end(), 0.0f);
         writePos = 0;
-        phaseL = 0.0f;
-        phaseR = 0.37f;
+        phaseL = seedPhaseL;
+        phaseR = seedPhaseR;
     }
 
     inline void processStereoSample (float inL, float inR,
@@ -477,7 +480,7 @@ private:
         float p2 = phase + 0.5f;
         if (p2 >= 1.0f) p2 -= 1.0f;
 
-        // Ventana Hann exacta: sin^2(pi*p1) + sin^2(pi*p2) == 1.0 siempre!
+        // Ventana Hann exacta: sin^2(pi*p1) + sin^2(pi*p2) == 1.0 siempre
         const float s1 = CyberDspFast::fastSin (phase * juce::MathConstants<float>::pi);
         const float w1 = s1 * s1;
         const float w2 = 1.0f - w1;
@@ -501,17 +504,108 @@ private:
     }
 
     double sr = 44100.0;
-    size_t bufSize = 8192, mask = 8191, writePos = 0;
-    float winSamples = 2048.0f, invWin = 1.0f / 2048.0f;
-    float phaseL = 0.0f, phaseR = 0.37f;
+    size_t bufSize = 4096, mask = 4095, writePos = 0;
+    float winSamples = 1824.0f, invWin = 1.0f / 1824.0f;
+    float seedPhaseL = 0.0f, seedPhaseR = 0.50f;
+    float phaseL = 0.0f, phaseR = 0.50f;
+    std::vector<float> storage;
+};
+
+//==============================================================================
+// CyberChorus4Voice (Atril 2 Modo 1: CYBER CHORUS — Juno / Dimension Dark)
+// - 4 voces en cuadratura (0/90/180/270 grados) a tasas primas desacopladas
+//   de los LFOs de FAR L/R (Capa 3 Anti-Phase: 100% mono-safe!)
+// - Huella RAM diminuta (~16 KB @ 48 kHz)
+//==============================================================================
+class CyberChorus4Voice
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const float fs = static_cast<float> (sr);
+        const size_t needed = std::max<size_t> (256, static_cast<size_t> (sr * 0.036) + 16);
+        bufSize = 1;
+        while (bufSize < needed) bufSize <<= 1;
+        mask = bufSize - 1;
+        storage.assign (bufSize * 2, 0.0f);
+
+        lfoInc1 = juce::MathConstants<float>::twoPi * 0.43f / fs;
+        lfoInc2 = juce::MathConstants<float>::twoPi * 0.67f / fs;
+        base1   = 0.0115f * fs;
+        base2   = 0.0175f * fs;
+        depth1  = 0.0042f * fs;
+        depth2  = 0.0052f * fs;
+        reset();
+    }
+
+    void reset()
+    {
+        std::fill (storage.begin(), storage.end(), 0.0f);
+        writePos = 0;
+        ph1 = 0.0f;
+        ph2 = 1.5707963f; // 90 deg cuadratura
+    }
+
+    inline void processStereoSample (float inL, float inR, float depthScale,
+                                     float& outL, float& outR) noexcept
+    {
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        constexpr float halfPi = juce::MathConstants<float>::halfPi;
+
+        ph1 += lfoInc1; if (ph1 >= twoPi) ph1 -= twoPi;
+        ph2 += lfoInc2; if (ph2 >= twoPi) ph2 -= twoPi;
+
+        float ph1Q = ph1 + halfPi; if (ph1Q >= twoPi) ph1Q -= twoPi;
+        float ph2Q = ph2 + halfPi; if (ph2Q >= twoPi) ph2Q -= twoPi;
+
+        float* bL = storage.data();
+        float* bR = bL + bufSize;
+        const size_t wp = writePos;
+        bL[wp] = inL;
+        bR[wp] = inR;
+
+        const float dS = std::clamp (depthScale, 0.25f, 1.35f);
+        const float m1A = CyberDspFast::fastSin (ph1)  * depth1 * dS;
+        const float m1B = CyberDspFast::fastSin (ph1Q) * depth1 * dS;
+        const float m2A = CyberDspFast::fastSin (ph2)  * depth2 * dS;
+        const float m2B = CyberDspFast::fastSin (ph2Q) * depth2 * dS;
+
+        // Suma cruzada de 4 voces en cuadratura -> gran anchura estereo y suma mono limpia
+        const float vL1 = readFrac (bL, wp, base1 + m1A);
+        const float vL2 = readFrac (bR, wp, base2 - m2B);
+        const float vR1 = readFrac (bR, wp, base1 - m1B);
+        const float vR2 = readFrac (bL, wp, base2 + m2A);
+
+        outL = 0.58f * vL1 + 0.42f * vL2;
+        outR = 0.58f * vR1 + 0.42f * vR2;
+
+        writePos = (wp + 1) & mask;
+    }
+
+private:
+    inline float readFrac (const float* buf, size_t wp, float d) const noexcept
+    {
+        const float dc = std::clamp (d, 1.0f, static_cast<float> (bufSize - 4));
+        const auto dInt = static_cast<size_t> (dc);
+        const float frac = dc - static_cast<float> (dInt);
+        const size_t idx0 = (wp - dInt) & mask;
+        const size_t idx1 = (idx0 - 1) & mask;
+        return buf[idx0] + frac * (buf[idx1] - buf[idx0]);
+    }
+
+    double sr = 44100.0;
+    size_t bufSize = 2048, mask = 2047, writePos = 0;
+    float lfoInc1 = 0.0001f, lfoInc2 = 0.00015f;
+    float base1 = 550.0f, base2 = 840.0f, depth1 = 200.0f, depth2 = 250.0f;
+    float ph1 = 0.0f, ph2 = 1.5707963f;
     std::vector<float> storage;
 };
 
 //==============================================================================
 // Motor Dual de Grano en Reversa Independiente para Atriles 3 & 4 (FLIP REVERSE)
-// - Comparte 1 buffer estereo compacto (~256 KB @ 48 kHz) para ambos atriles
-// - Cada atril tiene su propio tamano de ventana (Y = 70 ms tight .. 320 ms swell)
-//   y velocidad/pitch sutil opcional (en Underworld agrega brillo/flutter industrial)
+// - Capa 4 Anti-Phase: REV L y REV R operan en fases opuestas (0.0 vs 0.5)
+//   y ventanas asimetricas (~7.5% diff) para anchura estereo enorme en mono!
 //==============================================================================
 class DualReverseStandEngine
 {
@@ -519,7 +613,6 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
-        // Max grano 325 ms -> max delay 2 * 325 ms = 650 ms -> 32768 muestras @ 48 kHz
         const size_t needed = std::max<size_t> (1024, static_cast<size_t> (sr * 0.68) + 64);
         bufSize = 1;
         while (bufSize < needed) bufSize <<= 1;
@@ -539,7 +632,7 @@ public:
         clearCursor = storage.size();
         writePos = 0;
         phase[0] = 0.0f;
-        phase[1] = 0.25f;
+        phase[1] = 0.50f; // 50% fase opuesta entre REV L y REV R
         toneHp.reset();
         toneLp.reset();
     }
@@ -548,7 +641,7 @@ public:
     {
         writePos = 0;
         phase[0] = 0.0f;
-        phase[1] = 0.25f;
+        phase[1] = 0.50f;
         toneHp.reset();
         toneLp.reset();
         clearCursor = 0;
@@ -631,7 +724,7 @@ private:
     float maxSafeWinMs = 325.0f;
     size_t bufSize = 32768, mask = 32767, writePos = 0, clearCursor = 0;
     std::vector<float> storage;
-    std::array<float, 2> phase { 0.0f, 0.25f };
+    std::array<float, 2> phase { 0.0f, 0.50f };
     StereoBiquad toneHp, toneLp;
 };
 
@@ -703,9 +796,9 @@ private:
 };
 
 //==============================================================================
-// Rack Derecho: CyberGlitchDelayAndShimmer (5 Modos Futuristas + BPM SYNC + FREEZE)
+// Rack Derecho: CyberGlitchDelayAndShimmer v1.1 (5 Modos + BPM SYNC + FREEZE)
 // 0: Reverse Sync Delay
-// 1: Crystallizer (Granos Reverse +1 Oct / +5ta sincronizados al BPM)
+// 1: Octave Shimmer Delay (NUEVO! Ping-Pong Sync + Octavador Seda + Reverb Difusa)
 // 2: Dark Shimmer Hall (FDN SIMD 8 lineas + feedback +1 Oct Shimmer + Freeze)
 // 3: Metallic Slap / Tunnel (Eco industrial modulado)
 // 4: Custom WAV IR (Convolver estereo)
@@ -732,8 +825,7 @@ public:
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         const float fs = static_cast<float> (sr);
 
-        // Buffer de delay ajustado a 2.2 segundos (131072 muestras @ 48 kHz = 1 MB estereo?
-        // Optimizado: 1.36 s = 65536 muestras @ 48 kHz = 512 KB estereo, cubre hasta 1/2 a 88 BPM / 1/1 a 176 BPM)
+        // Buffer de delay 1.35 s = 65536 muestras @ 48 kHz = 512 KB estereo
         const size_t dNeed = std::max<size_t> (4096, static_cast<size_t> (sr * 1.35) + 64);
         delaySize = 1;
         while (delaySize < dNeed) delaySize <<= 1;
@@ -742,7 +834,7 @@ public:
         delayWritePos = 0;
         delayClearCursor = delayStorage.size();
 
-        // Buffer de grano reverso para Reverse Sync Delay y Crystallizer (256 KB @ 48 kHz = 32768 muestras estereo)
+        // Buffer de grano reverso (256 KB @ 48 kHz = 32768 muestras estereo)
         const size_t gNeed = std::max<size_t> (2048, static_cast<size_t> (sr * 0.65) + 64);
         grainSize = 1;
         while (grainSize < gNeed) grainSize <<= 1;
@@ -751,16 +843,18 @@ public:
         grainWritePos = 0;
         grainClearCursor = grainStorage.size();
 
-        // FDN SIMD compacto para Dark Shimmer Hall y Metallic Slap (~192 KB @ 48 kHz)
+        // FDN SIMD compacto (~184 KB @ 48 kHz) compartido entre Modes 1, 2 y 3 (0 RAM extra!)
         static constexpr std::array<float, 8> shMaxMs { 39.0f, 49.0f, 60.0f, 73.0f, 86.0f, 101.0f, 118.0f, 136.0f };
         shimmerFdn.prepare (sr, shMaxMs);
         shimmerDiffuser.prepare (sr);
-        shimmerPitch.prepare (sr, 52.0f);
+        shimmerPitch.prepare (sr, 52.0f, 0.12f, 0.62f);
 
-        fbHpf.prepare (sr); fbHpf.setHighPass (150.0f, 0.7071f);
-        fbLpf.prepare (sr); fbLpf.setLowPass  (6800.0f, 0.72f);
-        shimmerLpf.prepare (sr); shimmerLpf.setLowPass (8200.0f, 0.72f);
-        outHpf.prepare (sr); outHpf.setHighPass (65.0f, 0.7071f);
+        fbHpf.prepare (sr);      fbHpf.setHighPass     (150.0f,  0.7071f);
+        fbLpf.prepare (sr);      fbLpf.setLowPass      (6800.0f, 0.72f);
+        octSilkHpf.prepare (sr); octSilkHpf.setHighPass(280.0f,  0.7071f);
+        octSilkLpf.prepare (sr); octSilkLpf.setLowPass (5800.0f, 0.7071f);
+        shimmerLpf.prepare (sr); shimmerLpf.setLowPass (7600.0f, 0.72f);
+        outHpf.prepare (sr);     outHpf.setHighPass    (75.0f,   0.7071f);
 
         smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtk = 1.0f - std::exp (-1.0f / (0.005f * fs));
@@ -788,11 +882,11 @@ public:
         shimmerFdn.reset();
         shimmerDiffuser.reset();
         shimmerPitch.reset();
-        fbHpf.reset(); fbLpf.reset(); shimmerLpf.reset(); outHpf.reset();
+        fbHpf.reset(); fbLpf.reset(); octSilkHpf.reset(); octSilkLpf.reset(); shimmerLpf.reset(); outHpf.reset();
         customConvolver.reset();
         smDelaySamps = 0.0f;
         delayInit = false;
-        grainPhaseL = 0.0f; grainPhaseR = 0.35f;
+        grainPhaseL = 0.0f; grainPhaseR = 0.50f;
         shimmerFbL = shimmerFbR = 0.0f;
         duckEnv = 0.0f;
         metalLfo = 0.0f;
@@ -858,6 +952,19 @@ public:
         const float fs = static_cast<float> (sr);
         const int mode = std::clamp (modeIdx, 0, 4);
 
+        // Limpia feedback residual al cambiar de modo
+        if (mode != lastModeIdx)
+        {
+            shimmerFbL = 0.0f;
+            shimmerFbR = 0.0f;
+            if (lastModeIdx >= 0)
+            {
+                shimmerPitch.reset();
+                octSilkHpf.reset();
+                octSilkLpf.reset();
+            }
+        }
+
         // Calcula tiempo de delay (BPM sync o libre)
         float delayMs = std::clamp (timeOrPreMs, 25.0f, 600.0f);
         if (syncToBpm && (mode == 0 || mode == 1 || mode == 3))
@@ -866,7 +973,7 @@ public:
             const int div = getSyncDivisionIndex (timeOrPreMs);
             const double bpm = std::clamp (hostBpm, 40.0, 240.0);
             delayMs = static_cast<float> ((60000.0 / bpm) * beatMults[static_cast<size_t> (div)]);
-            if (mode == 3) delayMs *= 0.25f; // Metallic Slap mas corto y ritmico
+            if (mode == 3) delayMs *= 0.25f;
         }
         else if (mode == 3)
         {
@@ -882,21 +989,13 @@ public:
             delayInit = true;
         }
 
-        if (mode != 2)
+        if (mode == 0) // 0: REVERSE SYNC DELAY (Ping-pong reverso limpio sincronizado)
         {
-            shimmerFbL = 0.0f;
-            shimmerFbR = 0.0f;
-        }
-
-        if (mode == 0 || mode == 1) // 0: REVERSE SYNC DELAY | 1: CRYSTALLIZER (+1 Oct / +5th Reverse)
-        {
-            const bool isCrystal  = (mode == 1);
-            const float fbGain    = freezeOn ? 0.992f : std::clamp (decayFb * 0.84f, 0.05f, 0.86f);
-            const float maxGrainW = (static_cast<float> (grainSize - 64) / (isCrystal ? 3.2f : 2.2f));
-            const float winSamps  = std::clamp (smDelaySamps * (isCrystal ? 0.45f : 0.65f), 0.055f * fs, maxGrainW);
+            lastModeIdx = 0;
+            const float fbGain    = freezeOn ? 0.992f : std::clamp (decayFb * 0.82f, 0.05f, 0.84f);
+            const float maxGrainW = (static_cast<float> (grainSize - 64) / 2.2f);
+            const float winSamps  = std::clamp (smDelaySamps * 0.62f, 0.055f * fs, maxGrainW);
             const float invWinS   = 1.0f / std::max (64.0f, winSamps);
-            const float ratioL    = isCrystal ? 2.0f    : 1.0f; // +1 Oct en L
-            const float ratioR    = isCrystal ? 1.4983f : 1.0f; // +5ta en R
 
             float* dL = delayStorage.data();
             float* dR = dL + delaySize;
@@ -910,38 +1009,34 @@ public:
                 const float inL = freezeOn ? 0.0f : fL[i];
                 const float inR = freezeOn ? 0.0f : fR[i];
 
-                // Lee eco sincronizado
                 const float tapL = readRingFrac (dL, delayWritePos, delayMask, delaySize, smDelaySamps);
-                const float tapR = readRingFrac (dR, delayWritePos, delayMask, delaySize, smDelaySamps * (isCrystal ? 1.015f : 0.992f));
+                const float tapR = readRingFrac (dR, delayWritePos, delayMask, delaySize, smDelaySamps * 0.985f);
 
-                // Grano reverso Hann de 2 taps sobre el bus de entrada+eco
                 gL[grainWritePos] = inL + tapR * fbGain;
                 gR[grainWritePos] = inR + tapL * fbGain;
 
                 grainPhaseL += invWinS; if (grainPhaseL >= 1.0f) grainPhaseL -= 1.0f;
                 grainPhaseR += invWinS; if (grainPhaseR >= 1.0f) grainPhaseR -= 1.0f;
 
-                auto readRevGrain = [&] (const float* gBuf, float p1, float pRatio) noexcept -> float
+                auto readRevGrain = [&] (const float* gBuf, float p1) noexcept -> float
                 {
                     float p2 = p1 + 0.5f;
                     if (p2 >= 1.0f) p2 -= 1.0f;
                     const float s1 = CyberDspFast::fastSin (p1 * juce::MathConstants<float>::pi);
                     const float w1 = s1 * s1;
                     const float w2 = 1.0f - w1;
-                    const float slope = 1.0f + pRatio;
-                    const float gd1 = 16.0f + slope * p1 * winSamps;
-                    const float gd2 = 16.0f + slope * p2 * winSamps;
+                    const float gd1 = 16.0f + 2.0f * p1 * winSamps;
+                    const float gd2 = 16.0f + 2.0f * p2 * winSamps;
                     return readRingFrac (gBuf, grainWritePos, grainMask, grainSize, gd1) * w1
                          + readRingFrac (gBuf, grainWritePos, grainMask, grainSize, gd2) * w2;
                 };
 
-                float revL = readRevGrain (gL, grainPhaseL, ratioL);
-                float revR = readRevGrain (gR, grainPhaseR, ratioR);
+                float revL = readRevGrain (gL, grainPhaseL);
+                float revR = readRevGrain (gR, grainPhaseR);
 
                 revL = fbLpf.processSample (0, fbHpf.processSample (0, revL));
                 revR = fbLpf.processSample (1, fbHpf.processSample (1, revR));
 
-                // Escribe ping-pong suave al delay de realimentacion
                 dL[delayWritePos] = CyberDspFast::fastTanh (revL * 0.92f);
                 dR[delayWritePos] = CyberDspFast::fastTanh (revR * 0.92f);
 
@@ -950,6 +1045,67 @@ public:
 
                 delayWritePos = (delayWritePos + 1) & delayMask;
                 grainWritePos = (grainWritePos + 1) & grainMask;
+            }
+        }
+        else if (mode == 1) // 1: OCTAVE SHIMMER DELAY (Ping-Pong Sync + Octavador Seda + Reverb Difusa)
+        {
+            if (mode != lastModeIdx || std::abs (decayFb - lastFdnDecay) > 0.004f)
+            {
+                static constexpr std::array<float, 8> octDelays { 29.3f, 38.9f, 48.7f, 59.9f, 72.7f, 86.3f, 102.1f, 118.7f };
+                const float rt60 = 1.55f + decayFb * 4.65f;
+                shimmerFdn.setProfile (octDelays, rt60, 0.36f, 0.58f, 145.0f);
+                lastModeIdx  = mode;
+                lastFdnDecay = decayFb;
+            }
+
+            const float fbGain    = freezeOn ? 0.96f : std::clamp (0.24f + decayFb * 0.52f, 0.15f, 0.78f);
+            const float octFeed   = std::clamp (0.34f + decayFb * 0.24f, 0.25f, 0.58f);
+            const float maxD      = static_cast<float> (delaySize - 16);
+
+            float* dL = delayStorage.data();
+            float* dR = dL + delaySize;
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                smDelaySamps += smoothCoeff * (targetDelaySamps - smDelaySamps);
+
+                const float inL = freezeOn ? 0.0f : fL[i];
+                const float inR = freezeOn ? 0.0f : fR[i];
+
+                // Ping-pong estereo musical (L en tiempo exacto, R en 0.75x o 0.5x para textura ancha)
+                const float dTapL = std::clamp (smDelaySamps, 16.0f, maxD);
+                const float dTapR = std::clamp (smDelaySamps * 0.75f, 16.0f, maxD);
+                float tapL = readRingFrac (dL, delayWritePos, delayMask, delaySize, dTapL);
+                float tapR = readRingFrac (dR, delayWritePos, delayMask, delaySize, dTapR);
+
+                tapL = fbLpf.processSample (0, fbHpf.processSample (0, tapL));
+                tapR = fbLpf.processSample (1, fbHpf.processSample (1, tapR));
+
+                // Octavador +1 OCT suave con ligera desafinacion L/R y filtro seda (280 Hz - 5.8 kHz)
+                float rawOctL = 0.0f, rawOctR = 0.0f;
+                shimmerPitch.processStereoSample (tapL, tapR, 2.002f, 1.995f, rawOctL, rawOctR);
+                const float silkOctL = octSilkLpf.processSample (0, octSilkHpf.processSample (0, rawOctL));
+                const float silkOctR = octSilkLpf.processSample (1, octSilkHpf.processSample (1, rawOctR));
+
+                // Realimentacion ping-pong cruzada que mezcla eco calido + florecimiento +1 Oct
+                const float nextL = inL + (tapR * (1.0f - octFeed * 0.45f) + silkOctR * octFeed) * fbGain;
+                const float nextR = inR + (tapL * (1.0f - octFeed * 0.45f) + silkOctL * octFeed) * fbGain;
+                dL[delayWritePos] = CyberDspFast::fastTanh (nextL * 0.88f) / 0.88f;
+                dR[delayWritePos] = CyberDspFast::fastTanh (nextR * 0.88f) / 0.88f;
+
+                // Envia eco + octava sedosa a la reverb difusa SIMD para fundirlo musicalmente
+                float revInL = tapL * 0.55f + silkOctL * 0.65f;
+                float revInR = tapR * 0.55f + silkOctR * 0.65f;
+                shimmerDiffuser.processStereo (revInL, revInR, 0.58f);
+
+                float bloomL = 0.0f, bloomR = 0.0f;
+                shimmerFdn.processStereo (revInL, revInR, bloomL, bloomR, freezeOn);
+
+                // Salida balanceada: eco ritmico claro + halo de octava + cola reverb cinematografica
+                sL[i] = tapL * 0.46f + silkOctL * 0.24f + bloomL * 0.72f;
+                sR[i] = tapR * 0.46f + silkOctR * 0.24f + bloomR * 0.72f;
+
+                delayWritePos = (delayWritePos + 1) & delayMask;
             }
         }
         else if (mode == 2 || mode == 3) // 2: DARK SHIMMER HALL | 3: METALLIC SLAP / TUNNEL
@@ -998,7 +1154,6 @@ public:
 
                 if (isShimmer)
                 {
-                    // Inyecta realimentacion +1 Oct Shimmer oscuro dentro del FDN SIMD
                     const float shimAmt = std::clamp (0.18f + decayFb * 0.24f, 0.0f, 0.42f) * (freezeOn ? 0.0f : 1.0f);
                     inL += shimmerFbL * shimAmt;
                     inR += shimmerFbR * shimAmt;
@@ -1029,6 +1184,7 @@ public:
         }
         else // 4: CUSTOM WAV IR
         {
+            lastModeIdx = 4;
             if (customIRLoaded.load())
             {
                 std::memcpy (sL, fL, static_cast<size_t> (numSamples) * sizeof (float));
@@ -1125,11 +1281,11 @@ private:
     CyberHadamardFDN shimmerFdn;
     CyberStereoDiffuserN<2> shimmerDiffuser;
     DualTapPitchShifter shimmerPitch;
-    StereoBiquad fbHpf, fbLpf, shimmerLpf, outHpf;
+    StereoBiquad fbHpf, fbLpf, octSilkHpf, octSilkLpf, shimmerLpf, outHpf;
 
     float smoothCoeff = 0.001f, smDelaySamps = 0.0f;
     float duckAtk = 0.005f, duckRel = 0.0002f, duckEnv = 0.0f;
-    float grainPhaseL = 0.0f, grainPhaseR = 0.35f;
+    float grainPhaseL = 0.0f, grainPhaseR = 0.50f;
     float shimmerFbL = 0.0f, shimmerFbR = 0.0f;
     float metalLfo = 0.0f;
     bool delayInit = false, wasActive = false;
@@ -1142,7 +1298,7 @@ private:
 };
 
 //==============================================================================
-// Configuracion del Stage 3D de Shangri-Lab 2077
+// Configuracion del Stage 3D de Shangri-Lab 2077 v1.1
 //==============================================================================
 struct CyberRoomConfig
 {
@@ -1155,8 +1311,9 @@ struct CyberRoomConfig
     bool mainStereo = false;
     bool deMudOn = false;
 
-    int  mic2HarmMode = 0; // Normal: 0: +1 OCT, 1: +5TH, 2: DETUNE
-    bool mic2Flipped  = false; // FLIP ON -> -1 OCT SUB
+    // Stand 2 (v1.1): 0: DETUNE (Discord), 1: CYBER CHORUS, 2: CYBER SLAP | FLIP: -1 OCT SUB
+    int  mic2HarmMode = 0;
+    bool mic2Flipped  = false;
     bool farFlipped   = false; // FLIP ON -> REVERSE L/R
 
     std::uint8_t soloMask = 0;
@@ -1175,7 +1332,11 @@ struct CyberRoomConfig
 };
 
 //==============================================================================
-// Motor Acustico Completo de Shangri-Lab 2077 (SIMD + Buffers L1/L2 + FLIP)
+// Motor Acustico Completo de Shangri-Lab 2077 v1.1 (SIMD + Blindaje Anti-Phase 4 Capas)
+// - Capa 1: Low-End Phase Shield (HPF 145/120 Hz en FAR & Stand 2 normal; CORE domina graves)
+// - Capa 2: Anti-Comb-Filtering & MicroShift real en FAR L/R (micro-pitch opuesto + all-pass 3 etapas)
+// - Capa 3: Separacion de fase Stand 2 vs CORE/FAR + Sub-Octava (-1 OCT) 100% mono < 120 Hz
+// - Capa 4: Asimetria de ventana (7.5%) + fase opuesta (50%) en FLIP REVERSE L/R
 //==============================================================================
 class CyberAcousticEngine
 {
@@ -1202,7 +1363,8 @@ public:
         mainAirCoeffCached = std::pow (0.34f, srScale44k);
         farAirAlleyCoeff   = std::pow (0.42f, srScale44k);
         farAirSubwayCoeff  = std::pow (0.58f, srScale44k);
-        smoothInitialized = false;
+        subMonoLpCoeff     = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 120.0f / fs);
+        smoothInitialized  = false;
         smSumNorm = 1.0f;
         wasRoomActive = false;
         wasRevActive  = false;
@@ -1210,7 +1372,7 @@ public:
         transFastCoeff = 1.0f - std::exp (-1.0f / (0.0018f * fs));
         transSlowCoeff = 1.0f - std::exp (-1.0f / (0.0280f * fs));
 
-        // Buffer ER ajustado (max ~155 ms -> 8192 muestras @ 48 kHz = 64 KB estereo)
+        // Buffer ER ajustado (max ~165 ms -> 8192 muestras @ 48 kHz = 64 KB estereo)
         const size_t erNeed = std::max<size_t> (128, static_cast<size_t> (sr * 0.165) + 16);
         erBufSize = 1;
         while (erBufSize < erNeed) erBufSize <<= 1;
@@ -1224,24 +1386,31 @@ public:
         roomDiffuser.prepare (sr);
         roomFdn.prepare (sr, roomMaxMs);
 
-        // Stand 2 Harmonizer + Stands 3&4 Reverse Engine
-        harmShifter.prepare (sr, 44.0f);
-        harmSubLpf.prepare (sr); harmSubLpf.setLowPass (3600.0f, 0.72f);
-        harmHiHpf.prepare  (sr); harmHiHpf.setHighPass (190.0f,  0.7071f);
+        // Stand 2: Detune/Sub Shifter (fases desacopladas 0.19/0.69) + Cyber Chorus 4-voces + filtros Slap
+        harmShifter.prepare (sr, 44.0f, 0.19f, 0.69f);
+        cyberChorus.prepare (sr);
+        harmSubLpf.prepare  (sr); harmSubLpf.setLowPass  (3400.0f, 0.72f);
+        harmHiHpf.prepare   (sr); harmHiHpf.setHighPass  (155.0f,  0.7071f);
+        slapLpf.prepare     (sr); slapLpf.setLowPass     (4800.0f, 0.72f);
+
+        // Stands 3 & 4: MicroShift Anti-Comb-Filtering (~32 KB) + Reverse Engine
+        farMicroShift.prepare (sr, 38.0f, 0.0f, 0.50f);
         farReverse.prepare (sr);
 
-        // Rack derecho Glitch Delay & Shimmer
+        // Rack derecho Glitch & Shimmer
         glitchRack.prepare (sr, maxBlockSize);
 
         roomAmbComp.prepare (sr);
         roomWetCleaner.prepare (sr);
 
-        farLDecor.prepare  (sr, 590.0f);  farLDecor2.prepare (sr, 1620.0f);
-        farRDecor.prepare  (sr, 890.0f);  farRDecor2.prepare (sr, 2240.0f);
-        ensSpreadL.prepare (sr, 380.0f);  ensSpreadR.prepare (sr, 1120.0f);
+        // Capa 2: 3 etapas All-Pass complementarias L vs R para decorrelacion Anti-Comb-Filtering
+        farLDecor1.prepare (sr,  310.0f); farLDecor2.prepare (sr,  890.0f); farLDecor3.prepare (sr, 2350.0f);
+        farRDecor1.prepare (sr,  460.0f); farRDecor2.prepare (sr, 1270.0f); farRDecor3.prepare (sr, 3420.0f);
+        ensSpreadL.prepare (sr,  380.0f); ensSpreadR.prepare (sr, 1120.0f);
 
         mainProxShelf.prepare (sr);
-        farPhaseHpf.prepare (sr); farPhaseHpf.setHighPass (150.0f, 0.7071f);
+        farPhaseHpf.prepare (sr); farPhaseHpf.setHighPass (145.0f, 0.7071f);
+        farDirHpf.prepare   (sr); farDirHpf.setHighPass   (145.0f, 0.7071f);
         roomLowShelf.prepare (sr);
         roomMidPeak.prepare (sr);
         roomHighShelf.prepare (sr);
@@ -1259,6 +1428,7 @@ public:
         mainAirLpL = mainAirLpR = 0.0f;
         farAirLpL = farAirLpR = 0.0f;
         erDampLpL = erDampLpR = 0.0f;
+        subMonoLpL = subMonoLpR = 0.0f;
         ambTransFastL = ambTransFastR = 0.0f;
         ambTransSlowL = ambTransSlowR = 0.0f;
         lfoPhaseL = 0.0f; lfoPhaseR = 1.5707963f;
@@ -1272,6 +1442,8 @@ public:
         roomDiffuser.reset();
         roomFdn.reset();
         harmShifter.reset();
+        cyberChorus.reset();
+        farMicroShift.reset();
         farReverse.reset();
         glitchRack.reset();
         wasRoomActive = false;
@@ -1290,6 +1462,8 @@ public:
             roomFdn.beginProgressiveClear();
             farReverse.beginProgressiveClear();
             harmShifter.reset();
+            cyberChorus.reset();
+            farMicroShift.reset();
             wasRoomActive = false;
             wasRevActive  = false;
         }
@@ -1318,9 +1492,6 @@ public:
             lastAirTail = airTail;
         }
 
-        // Perfil de las 2 dimensiones:
-        // 0: SURFACE — Neon Alley (callejon humedo abierto, slap rapido, agudos mojados)
-        // 1: HYPER   — Underworld Subway (tunel brutalista, sub profundo, cola larga oscura)
         static constexpr std::array<float, 8> alleyDelays   { 23.3f, 31.1f, 39.7f, 48.3f, 58.9f, 69.7f, 82.1f, 96.7f  };
         static constexpr std::array<float, 8> subwayDelays  { 37.9f, 47.3f, 59.1f, 71.7f, 84.9f, 99.7f, 115.3f, 134.1f };
 
@@ -1344,6 +1515,10 @@ public:
             roomLowShelf.setLowShelf (lowFreq, targetLowDb);
             roomMidPeak.setPeak (midFreq, targetMidDb, 0.95f);
             roomHighShelf.setHighShelf (highFreq, targetHighDb);
+            // Capa 1: Low-End Phase Shield en FAR (145 Hz en Alley, 120 Hz en Underworld)
+            const float farCut = underworld ? 120.0f : 145.0f;
+            farPhaseHpf.setHighPass (farCut, 0.7071f);
+            farDirHpf.setHighPass   (farCut, 0.7071f);
         }
 
         if (roomChanged || std::abs (airTail - lastRoomProfileAir) > 0.004f)
@@ -1358,7 +1533,7 @@ public:
 
         if (lastHarmSubRoom != cfg.roomIdx)
         {
-            harmSubLpf.setLowPass (underworld ? 2700.0f : 3850.0f, 0.75f);
+            harmSubLpf.setLowPass (underworld ? 2450.0f : 3400.0f, 0.75f);
             lastHarmSubRoom = cfg.roomIdx;
         }
 
@@ -1369,7 +1544,7 @@ public:
 
         const float roomW = underworld ? 11.5f : 9.5f;
         const float roomD = underworld ? 42.0f : 30.0f;
-        const float roomH = underworld ? 5.2f  : 14.0f; // Alley abierto al cielo, Subway abovedado bajo
+        const float roomH = underworld ? 5.2f  : 14.0f;
         const float speed = 343.0f;
         const float critDistM = roomD * (underworld ? 0.18f : 0.28f);
 
@@ -1381,6 +1556,7 @@ public:
         std::array<float, 4> targetDirW {}, targetAmbW {}, targetWallDelayL {}, targetWallDelayR {}, targetWallGainL {}, targetWallGainR {};
 
         float sumW = 0.0f, avgMx = 0.0f, avgMy = 0.0f, totalGainSum = 0.0f;
+        const float pairW = std::clamp (cfg.pairSpread, 0.0f, 1.5f);
 
         for (size_t s = 0; s < 4; ++s)
         {
@@ -1410,18 +1586,31 @@ public:
 
             const float distWallL = std::max (0.45f, (roomW * 0.5f) + mx);
             const float distWallR = std::max (0.45f, (roomW * 0.5f) - mx);
-            const float latBase   = underworld ? 0.34f : 0.38f; // Slap lateral fuerte en callejon!
+            const float latBase   = underworld ? 0.34f : 0.38f;
             targetWallDelayL[s] = ((distMeters[s] + distWallL * 1.25f) / speed) * fs;
             targetWallDelayR[s] = ((distMeters[s] + distWallR * 1.25f) / speed) * fs;
             targetWallGainL[s]  = latBase / (1.0f + distWallL * 0.32f);
             targetWallGainR[s]  = latBase / (1.0f + distWallR * 0.32f);
 
-            const float panScale = (s == 0) ? 0.55f : (s == 1 ? 0.72f : 0.94f);
-            const float pan = std::clamp (cfg.micX[s] * panScale, -0.96f, 0.96f);
+            const float panScale = (s == 0) ? 0.55f : (s == 1 ? 0.72f : 0.96f);
+            const float pan = std::clamp (cfg.micX[s] * panScale, -0.98f, 0.98f);
             const float ang = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
             targetPanL[s] = std::cos (ang) * 1.414f;
             targetPanR[s] = std::sin (ang) * 1.414f;
-            targetDelay[s] = cfg.phaseSafe ? 0.0f : ((distMeters[s] / speed) * fs);
+
+            // Capa 2: En PHASE SAFE, FAR L/R usan un micro-offset complementario de MicroShift
+            // (8.5 ms vs 13.5 ms escalado por pairW) + micro-pitch opuesto para abrir senales mono sin comb-filter!
+            // En FREE DELAY, conservan la distancia fisica real de cada atril (ideal para asimetria L/R manual).
+            if (cfg.phaseSafe)
+            {
+                if (s == 2)      targetDelay[s] = (0.0085f * std::clamp (pairW, 0.25f, 1.5f)) * fs;
+                else if (s == 3) targetDelay[s] = (0.0135f * std::clamp (pairW, 0.25f, 1.5f)) * fs;
+                else             targetDelay[s] = 0.0f;
+            }
+            else
+            {
+                targetDelay[s] = (distMeters[s] / speed) * fs;
+            }
         }
 
         const float targetSumNorm = (totalGainSum > 1.15f) ? (1.0f / std::sqrt (totalGainSum * 0.86f)) : 1.0f;
@@ -1456,14 +1645,14 @@ public:
         }
 
         const int numSamples = buffer.getNumSamples();
-        const float pairW = std::clamp (cfg.pairSpread, 0.0f, 1.5f);
         const float polaritySign = cfg.phaseInvert ? -1.0f : 1.0f;
         const float outGainSign  = polaritySign * 1.32f;
         const float mainAirMaxCoeff = mainAirCoeffCached;
         const float farAirMaxCoeff  = underworld ? farAirSubwayCoeff : farAirAlleyCoeff;
-        const float lfoIncL = juce::MathConstants<float>::twoPi * 0.41f / fs;
-        const float lfoIncR = juce::MathConstants<float>::twoPi * 0.49f / fs;
-        const float modDepthSamps = (underworld ? 0.00042f : 0.00024f) * fs;
+        // LFOs de FAR con tasas primas distintas a Cyber Chorus (Capa 3 Anti-Phase)
+        const float lfoIncL = juce::MathConstants<float>::twoPi * 0.31f / fs;
+        const float lfoIncR = juce::MathConstants<float>::twoPi * 0.53f / fs;
+        const float modDepthSamps = (underworld ? 0.00055f : 0.00038f) * fs;
         const float mainCloseAmbFloor = underworld ? 0.14f : 0.08f;
         constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
@@ -1477,7 +1666,6 @@ public:
         const bool needRoomFdn  = anyRoomFar || cfg.freezeOn || stand1Active
                                || (stand0Active && (targetMicY[0] > 0.04f || mainCloseAmbFloor > 0.01f));
 
-        // Manejo progresivo del buffer de reversa cuando FLIP 3+4 esta apagado
         if (farRevActive)
         {
             if (! wasRevActive) { farReverse.ensureCleared(); wasRevActive = true; }
@@ -1488,50 +1676,34 @@ public:
             farReverse.stepProgressiveClear (1024);
         }
 
-        // Ratios de pitch para Atril 2 HARMONIZER (Normal 3 modos vs FLIP -1 Oct Sub)
-        float harmRatioL = 2.0f, harmRatioR = 2.0f;
-        const float spreadDet = 0.0045f + std::abs (cfg.micX[1]) * 0.012f * pairW;
-        if (cfg.mic2Flipped)
-        {
-            // FLIP: -1 OCTAVA SUB (oscura, densa)
-            harmRatioL = 0.50f * (1.0f + spreadDet * 0.35f);
-            harmRatioR = 0.50f * (1.0f - spreadDet * 0.35f);
-        }
-        else if (cfg.mic2HarmMode == 0)
-        {
-            // Normal 0: +1 OCT SHIMMER
-            harmRatioL = 2.0f * (1.0f + spreadDet * 0.45f);
-            harmRatioR = 2.0f * (1.0f - spreadDet * 0.45f);
-        }
-        else if (cfg.mic2HarmMode == 1)
-        {
-            // Normal 1: +5TH CYBER
-            harmRatioL = 1.498307f * (1.0f + spreadDet * 0.40f);
-            harmRatioR = 1.498307f * (1.0f - spreadDet * 0.40f);
-        }
-        else
-        {
-            // Normal 2: DETUNE (Discord4 +/- cents ancho)
-            harmRatioL = 1.0f + spreadDet * 1.15f;
-            harmRatioR = 1.0f - spreadDet * 1.15f;
-        }
+        // Ratios de micro-pitch para Stand 2 (DETUNE Discord o FLIP -1 OCT SUB)
+        const float spreadDet = 0.0052f + std::abs (cfg.micX[1]) * 0.011f * pairW;
+        const float harmRatioL = cfg.mic2Flipped ? (0.50f * (1.0f + spreadDet * 0.25f)) : (1.0f + spreadDet * 1.15f);
+        const float harmRatioR = cfg.mic2Flipped ? (0.50f * (1.0f - spreadDet * 0.25f)) : (1.0f - spreadDet * 1.15f);
+        const int   stand2Mode = std::clamp (cfg.mic2HarmMode, 0, 2); // 0: DETUNE, 1: CYBER CHORUS, 2: CYBER SLAP
 
-        // Ventanas de reversa para Atriles 3 & 4 (Y controla de 70 ms tight a 315 ms swell)
-        auto computeRevWinMs = [&] (float micYVal) noexcept -> float
+        // Capa 2: MicroShift opuesto para FAR L (+cents) y FAR R (-cents) -> destruye comb-filtering estatico!
+        const float farMicroAmt   = std::clamp (0.0038f + 0.0028f * pairW, 0.0025f, 0.0085f); // ~6.5..14.5 cents
+        const float farMicroRatioL = 1.0f + farMicroAmt;
+        const float farMicroRatioR = 1.0f - farMicroAmt;
+
+        // Capa 4: Ventanas de reversa para Atriles 3 & 4 con asimetria fija (1.075x en R) para anchura en mono
+        auto computeRevWinMs = [&] (float micYVal, float asymMul) noexcept -> float
         {
             if (cfg.delaySync)
             {
                 const double bpm = std::clamp (cfg.hostBpm, 50.0, 220.0);
                 const float beatMs = static_cast<float> (60000.0 / bpm);
-                if (micYVal < 0.33f)      return std::clamp (beatMs * 0.25f, 70.0f, 315.0f); // 1/16
-                else if (micYVal < 0.66f) return std::clamp (beatMs * 0.50f, 70.0f, 315.0f); // 1/8
-                else                      return std::clamp (beatMs * 0.75f, 70.0f, 315.0f); // 1/8D
+                float baseMs = beatMs * 0.50f;
+                if (micYVal < 0.33f)      baseMs = beatMs * 0.25f;
+                else if (micYVal >= 0.66f) baseMs = beatMs * 0.75f;
+                return std::clamp (baseMs * asymMul, 70.0f, 315.0f);
             }
-            return juce::jmap (micYVal, 0.0f, 1.0f, 70.0f, 315.0f);
+            return std::clamp (juce::jmap (micYVal, 0.0f, 1.0f, 70.0f, 300.0f) * asymMul, 70.0f, 315.0f);
         };
 
-        const float revWinSampsL = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[2]));
-        const float revWinSampsR = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[3]));
+        const float revWinSampsL = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[2], 1.000f));
+        const float revWinSampsR = farReverse.computeWindowSamples (computeRevWinMs (cfg.micY[3], 1.075f));
         const float invRevWinL   = 1.0f / revWinSampsL;
         const float invRevWinR   = 1.0f / revWinSampsR;
 
@@ -1575,14 +1747,13 @@ public:
 
         const float oneMinusTransF = 1.0f - transFastCoeff;
         const float oneMinusTransS = 1.0f - transSlowCoeff;
-        const bool doPhaseSafe  = cfg.phaseSafe;
         const bool doMainStereo = cfg.mainStereo;
         const bool doDeMud      = cfg.deMudOn;
         const bool doParCrush   = cfg.roomParallelCrush && (cfg.roomParallelAmt > 0.001f);
         const bool doFreeze     = cfg.freezeOn;
         const int  srcMode      = cfg.sourceIdx;
 
-        // Mini-bloques de 64 muestras (vive en caché L1)
+        // Mini-bloques de 64 muestras (vive en cache L1)
         constexpr int kChunk = 64;
         alignas(16) float mainBufL[kChunk], mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk],  ambBufR[kChunk];
@@ -1642,6 +1813,20 @@ public:
                 if (farRevActive)
                     farReverse.pushStereo (srcL, srcR);
 
+                // Capa 2: Prepara bus directo MicroShift para FAR L (+cents) y FAR R (-cents)
+                float msFarL = 0.0f, msFarR = 0.0f;
+                if (anyRoomFar)
+                {
+                    const float modL = CyberDspFast::fastSin (lfoPhaseL) * modDepthSamps;
+                    const float modR = CyberDspFast::fastSin (lfoPhaseR) * modDepthSamps;
+                    const float rawFarL = 0.65f * readFracPtr (erBufL, smDelay[2] + modL)
+                                        + 0.35f * readFracPtr (erBufR, smDelay[2] + modL);
+                    const float rawFarR = 0.35f * readFracPtr (erBufL, smDelay[3] + modR)
+                                        + 0.65f * readFracPtr (erBufR, smDelay[3] + modR);
+
+                    farMicroShift.processStereoSample (rawFarL, rawFarR, farMicroRatioL, farMicroRatioR, msFarL, msFarR);
+                }
+
                 float erL = 0.0f, erR = 0.0f;
                 float fdnL = 0.0f, fdnR = 0.0f;
 
@@ -1656,7 +1841,6 @@ public:
                     const float rBk_L = readFracPtr (erBufL, smErSamples[4]);
                     const float rBk_R = readFracPtr (erBufR, smErSamples[5]);
 
-                    // En Neon Alley (sin techo) la reflexion vertical de techo es minima y domina el slap lateral
                     const float ceilW = underworld ? 0.30f : 0.07f;
                     const float erFullL = ((rLW_L * 0.48f + rRW_R * 0.28f) + rFl_L * 0.26f + rCl_R * ceilW + rBk_L * 0.20f) * wallRef;
                     const float erFullR = ((rRW_R * 0.48f + rLW_L * 0.28f) + rFl_R * 0.26f + rCl_L * ceilW + rBk_R * 0.20f) * wallRef;
@@ -1675,7 +1859,7 @@ public:
                 float mL = 0.0f, mR = 0.0f;
                 float aL = 0.0f, aR = 0.0f;
 
-                // ATRIL 1: CORE (Ancla en piso / riel central)
+                // ATRIL 1: CORE (Ancla principal con graves solidos en mono)
                 if (stand0Active)
                 {
                     const float g = smGain[0] * smDirW[0];
@@ -1706,43 +1890,99 @@ public:
                     mR = sR * smPanR[0] * g;
                 }
 
-                // ATRIL 2: HARMONIZER (Normal: +1 OCT / +5TH / DETUNE | FLIP: -1 OCT SUB)
+                // ATRIL 2: 2:HARM v1.1
+                // Normal: 0: DETUNE (Discord) | 1: CYBER CHORUS | 2: CYBER SLAP
+                // FLIP:   -1 OCT SUB (Mono-centered bajo 120 Hz!)
                 if (stand1Active)
                 {
-                    const float g = smGain[1] * 0.86f;
+                    const float g = smGain[1] * 0.88f;
                     const float yDist = smMicY[1];
-                    const float preDelaySamps = juce::jmap (yDist, 0.0f, 1.0f, 0.002f, 0.042f) * fs;
-                    const float feedL = readFracPtr (erBufL, preDelaySamps);
-                    const float feedR = readFracPtr (erBufR, preDelaySamps);
-
                     float hL = 0.0f, hR = 0.0f;
-                    harmShifter.processStereoSample (feedL, feedR, harmRatioL, harmRatioR, hL, hR);
 
                     if (cfg.mic2Flipped)
                     {
-                        // -1 OCT SUB: LPF oscuro para graves solidos sin artefactos agudos
+                        // FLIP: -1 OCT SUB con Capa 3 (Subs < 120 Hz centrados en mono puro!)
+                        const float preDelaySamps = juce::jmap (yDist, 0.0f, 1.0f, 0.002f, 0.028f) * fs;
+                        const float feedL = readFracPtr (erBufL, preDelaySamps);
+                        const float feedR = readFracPtr (erBufR, preDelaySamps);
+                        harmShifter.processStereoSample (feedL, feedR, harmRatioL, harmRatioR, hL, hR);
+
                         hL = harmSubLpf.processSample (0, hL);
                         hR = harmSubLpf.processSample (1, hR);
+
                         if (underworld)
                         {
-                            hL = CyberDspFast::fastTanh (hL * 1.45f) * 0.78f;
-                            hR = CyberDspFast::fastTanh (hR * 1.45f) * 0.78f;
+                            hL = CyberDspFast::fastTanh (hL * 1.48f) * 0.78f;
+                            hR = CyberDspFast::fastTanh (hR * 1.48f) * 0.78f;
                         }
+
+                        // Mono-center por debajo de 120 Hz para cero cancelaciones en graves
+                        subMonoLpL += subMonoLpCoeff * (hL - subMonoLpL);
+                        subMonoLpR += subMonoLpCoeff * (hR - subMonoLpR);
+                        const float monoSub = 0.5f * (subMonoLpL + subMonoLpR);
+                        const float hiSubL  = hL - subMonoLpL;
+                        const float hiSubR  = hR - subMonoLpR;
+                        const float subSideW = std::clamp (pairW * 0.45f, 0.0f, 0.70f);
+                        const float hiMid  = 0.5f * (hiSubL + hiSubR);
+                        const float hiSide = 0.5f * (hiSubL - hiSubR) * subSideW;
+                        hL = monoSub + hiMid + hiSide;
+                        hR = monoSub + hiMid - hiSide;
+
+                        // En -1 OCT mantenemos el sub firme al centro sin panearlo extremo
+                        aL += hL * g;
+                        aR += hR * g;
+                    }
+                    else if (stand2Mode == 0)
+                    {
+                        // 0: DETUNE (Discord oscuro y ancho, HPF 155 Hz)
+                        const float preDelaySamps = juce::jmap (yDist, 0.0f, 1.0f, 0.004f, 0.038f) * fs;
+                        const float feedL = readFracPtr (erBufL, preDelaySamps);
+                        const float feedR = readFracPtr (erBufR, preDelaySamps);
+                        harmShifter.processStereoSample (feedL, feedR, harmRatioL, harmRatioR, hL, hR);
+
+                        hL = harmHiHpf.processSample (0, hL) + fdnL * (0.26f * yDist);
+                        hR = harmHiHpf.processSample (1, hR) + fdnR * (0.26f * yDist);
+
+                        const float hMid  = 0.5f * (hL + hR);
+                        const float hSide = 0.5f * (hL - hR) * pairW;
+                        aL += (hMid + hSide) * smPanL[1] * g;
+                        aR += (hMid - hSide) * smPanR[1] * g;
+                    }
+                    else if (stand2Mode == 1)
+                    {
+                        // 1: CYBER CHORUS (4 voces en cuadratura — Juno / Dimension Dark, 100% mono-safe!)
+                        const float depthScale = juce::jmap (yDist, 0.0f, 1.0f, 0.45f, 1.25f);
+                        cyberChorus.processStereoSample (srcL, srcR, depthScale, hL, hR);
+
+                        hL = harmHiHpf.processSample (0, hL) + fdnL * (0.22f * yDist);
+                        hR = harmHiHpf.processSample (1, hR) + fdnR * (0.22f * yDist);
+
+                        const float hMid  = 0.5f * (hL + hR);
+                        const float hSide = 0.5f * (hL - hR) * std::max (0.35f, pairW);
+                        aL += (hMid + hSide) * smPanL[1] * g;
+                        aR += (hMid - hSide) * smPanR[1] * g;
                     }
                     else
                     {
-                        // Modos normales: limpios abajo (<190Hz) + ligero toque de sala segun Y
-                        hL = harmHiHpf.processSample (0, hL) + fdnL * (0.28f * yDist);
-                        hR = harmHiHpf.processSample (1, hR) + fdnR * (0.28f * yDist);
-                    }
+                        // 2: CYBER SLAP (Eco corto estereo de callejon/tunel: 35..135 ms controlado por Y)
+                        const float baseSlapMs = juce::jmap (yDist, 0.0f, 1.0f, 36.0f, 132.0f);
+                        const float offsetMs   = 11.0f * std::clamp (pairW, 0.15f, 1.5f);
+                        const float slapSampsL = (baseSlapMs * 0.001f) * fs;
+                        const float slapSampsR = ((baseSlapMs + offsetMs) * 0.001f) * fs;
 
-                    const float hMid  = 0.5f * (hL + hR);
-                    const float hSide = 0.5f * (hL - hR) * pairW;
-                    aL += (hMid + hSide) * smPanL[1] * g;
-                    aR += (hMid - hSide) * smPanR[1] * g;
+                        float sTapL = readFracPtr (erBufL, slapSampsL);
+                        float sTapR = readFracPtr (erBufR, slapSampsR);
+                        hL = slapLpf.processSample (0, harmHiHpf.processSample (0, sTapL)) + fdnL * (0.28f * yDist);
+                        hR = slapLpf.processSample (1, harmHiHpf.processSample (1, sTapR)) + fdnR * (0.28f * yDist);
+
+                        const float hMid  = 0.5f * (hL + hR);
+                        const float hSide = 0.5f * (hL - hR) * pairW;
+                        aL += (hMid + hSide) * smPanL[1] * g;
+                        aR += (hMid - hSide) * smPanR[1] * g;
+                    }
                 }
 
-                // ATRIL 3: FAR L (Normal = Sala Lejana L | FLIP = REVERSE L)
+                // ATRIL 3: FAR L (Normal = MicroShift + Sala Lejana L Anti-Comb | FLIP = REVERSE L)
                 if (stand2Active)
                 {
                     if (cfg.farFlipped)
@@ -1754,32 +1994,32 @@ public:
                     }
                     else
                     {
-                        const float g = smGain[2] * 0.82f * smDirW[2];
+                        const float g = smGain[2] * 0.86f * smDirW[2];
                         const float yDist = smMicY[2];
-                        const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.68f, 0.20f);
+                        const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.24f);
                         const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.12f) * smAmbW[2];
-                        const float modL = doPhaseSafe ? 0.0f : (CyberDspFast::fastSin (lfoPhaseL) * modDepthSamps);
-                        const float dFarL = smDelay[2] + modL;
 
-                        float dirMonoL = 0.65f * readFracPtr (erBufL, dFarL) + 0.35f * readFracPtr (erBufR, dFarL);
+                        // Capa 1 + Capa 2: Directo MicroShift (+cents) + HPF + All-Pass 3 etapas L
+                        float dirL = farDirHpf.processSample (0, msFarL);
                         const float fAir = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, farAirMaxCoeff);
-                        farAirLpL = dirMonoL * (1.0f - fAir) + farAirLpL * fAir;
-                        dirMonoL = farAirLpL;
+                        farAirLpL = dirL * (1.0f - fAir) + farAirLpL * fAir;
+                        dirL = farAirLpL;
 
                         const float latL = (readFracPtr (erBufL, smWallDelayL[2]) * smWallGainL[2]
                                          + readFracPtr (erBufR, smWallDelayR[2]) * smWallGainR[2] * 0.55f)
                                          * juce::jmap (yDist, 0.0f, 1.0f, 0.35f, 1.05f);
-                        float rL = latL + (erL * 0.76f + fdnL * 0.98f) * farAmbW;
-                        if (doPhaseSafe)
-                            rL = farLDecor2.processSample (farLDecor.processSample (farPhaseHpf.processSample (0, rL)));
+                        float rL = farPhaseHpf.processSample (0, latL + (erL * 0.76f + fdnL * 0.98f) * farAmbW);
 
-                        const float capL = dirMonoL * farDirW + rL;
+                        // Decorrelacion All-Pass complementaria de 3 polos en L (siempre activa en directo+ambiente!)
+                        const float capL = farLDecor3.processSample (
+                                               farLDecor2.processSample (
+                                                   farLDecor1.processSample (dirL * farDirW + rL)));
                         aL += capL * smPanL[2] * g;
                         aR += capL * smPanR[2] * g;
                     }
                 }
 
-                // ATRIL 4: FAR R (Normal = Sala Lejana R | FLIP = REVERSE R)
+                // ATRIL 4: FAR R (Normal = MicroShift + Sala Lejana R Anti-Comb | FLIP = REVERSE R)
                 if (stand3Active)
                 {
                     if (cfg.farFlipped)
@@ -1791,32 +2031,31 @@ public:
                     }
                     else
                     {
-                        const float g = smGain[3] * 0.82f * smDirW[3];
+                        const float g = smGain[3] * 0.86f * smDirW[3];
                         const float yDist = smMicY[3];
-                        const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.68f, 0.20f);
+                        const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.24f);
                         const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.12f) * smAmbW[3];
-                        const float modR = doPhaseSafe ? 0.0f : (CyberDspFast::fastSin (lfoPhaseR) * modDepthSamps);
-                        const float dFarR = smDelay[3] + modR;
 
-                        float dirMonoR = 0.35f * readFracPtr (erBufL, dFarR) + 0.65f * readFracPtr (erBufR, dFarR);
+                        // Capa 1 + Capa 2: Directo MicroShift (-cents) + HPF + All-Pass 3 etapas R
+                        float dirR = farDirHpf.processSample (1, msFarR);
                         const float fAir = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, farAirMaxCoeff);
-                        farAirLpR = dirMonoR * (1.0f - fAir) + farAirLpR * fAir;
-                        dirMonoR = farAirLpR;
+                        farAirLpR = dirR * (1.0f - fAir) + farAirLpR * fAir;
+                        dirR = farAirLpR;
 
                         const float latR = (readFracPtr (erBufR, smWallDelayR[3]) * smWallGainR[3]
                                          + readFracPtr (erBufL, smWallDelayL[3]) * smWallGainL[3] * 0.55f)
                                          * juce::jmap (yDist, 0.0f, 1.0f, 0.35f, 1.05f);
-                        float rR = latR + (erR * 0.76f + fdnR * 0.98f) * farAmbW;
-                        if (doPhaseSafe)
-                            rR = farRDecor2.processSample (farRDecor.processSample (farPhaseHpf.processSample (1, rR)));
+                        float rR = farPhaseHpf.processSample (1, latR + (erR * 0.76f + fdnR * 0.98f) * farAmbW);
 
-                        const float capR = dirMonoR * farDirW + rR;
+                        const float capR = farRDecor3.processSample (
+                                               farRDecor2.processSample (
+                                                   farRDecor1.processSample (dirR * farDirW + rR)));
                         aL += capR * smPanL[3] * g;
                         aR += capR * smPanR[3] * g;
                     }
                 }
 
-                // Si FREEZE esta activo y todos los atriles de ambiente estaban bajos, deja sonar el pad congelado
+                // Si FREEZE esta activo y no hay atriles secundarios subidos, mantiene el pad congelado audible
                 if (doFreeze && ! anyRoomFar && ! stand1Active)
                 {
                     aL += fdnL * 0.65f;
@@ -1903,17 +2142,19 @@ private:
         erWritePos = 0;
         smoothInitialized = false;
         smSumNorm = 1.0f;
-        farLDecor.reset(); farLDecor2.reset(); farRDecor.reset(); farRDecor2.reset();
+        farLDecor1.reset(); farLDecor2.reset(); farLDecor3.reset();
+        farRDecor1.reset(); farRDecor2.reset(); farRDecor3.reset();
         ensSpreadL.reset(); ensSpreadR.reset();
         roomAmbComp.reset();
         roomWetCleaner.reset();
-        mainProxShelf.reset(); farPhaseHpf.reset();
+        mainProxShelf.reset(); farPhaseHpf.reset(); farDirHpf.reset();
         roomLowShelf.reset(); roomMidPeak.reset(); roomHighShelf.reset(); roomAirTailShelf.reset();
         roomBoomDip.reset(); roomSubHpf.reset(); deMudHpf.reset(); deMudDip.reset();
-        harmSubLpf.reset(); harmHiHpf.reset();
+        harmSubLpf.reset(); harmHiHpf.reset(); slapLpf.reset();
         mainAirLpL = mainAirLpR = 0.0f;
         farAirLpL = farAirLpR = 0.0f;
         erDampLpL = erDampLpR = 0.0f;
+        subMonoLpL = subMonoLpR = 0.0f;
         ambTransFastL = ambTransFastR = 0.0f;
         ambTransSlowL = ambTransSlowR = 0.0f;
     }
@@ -1958,12 +2199,14 @@ private:
     float srScale44k = 1.0f;
     float erDampAlleyCoeff = 0.14f, erDampSubwayCoeff = 0.28f;
     float mainAirCoeffCached = 0.34f, farAirAlleyCoeff = 0.42f, farAirSubwayCoeff = 0.58f;
+    float subMonoLpCoeff = 0.015f;
     size_t erBufSize = 8192, erMask = 8191, erWritePos = 0, erClearCursor = 0;
     std::vector<float> erStorage;
 
     float mainAirLpL = 0.0f, mainAirLpR = 0.0f;
     float farAirLpL = 0.0f, farAirLpR = 0.0f;
     float erDampLpL = 0.0f, erDampLpR = 0.0f;
+    float subMonoLpL = 0.0f, subMonoLpR = 0.0f;
     float transFastCoeff = 0.01f, transSlowCoeff = 0.001f;
     float ambTransFastL = 0.0f, ambTransFastR = 0.0f;
     float ambTransSlowL = 0.0f, ambTransSlowR = 0.0f;
@@ -1982,17 +2225,20 @@ private:
     std::array<float, 4> smWallDelayL {}, smWallDelayR {}, smWallGainL {}, smWallGainR {};
     std::array<float, 6> smErSamples {};
 
-    CyberAllPass1 farLDecor, farLDecor2, farRDecor, farRDecor2, ensSpreadL, ensSpreadR;
+    CyberAllPass1 farLDecor1, farLDecor2, farLDecor3;
+    CyberAllPass1 farRDecor1, farRDecor2, farRDecor3;
+    CyberAllPass1 ensSpreadL, ensSpreadR;
     CyberStereoDiffuserN<4> roomDiffuser;
     CyberHadamardFDN roomFdn;
-    DualTapPitchShifter harmShifter;
-    StereoBiquad harmSubLpf, harmHiHpf;
+    DualTapPitchShifter harmShifter, farMicroShift;
+    CyberChorus4Voice cyberChorus;
+    StereoBiquad harmSubLpf, harmHiHpf, slapLpf;
     DualReverseStandEngine farReverse;
     CyberGlitchDelayAndShimmer glitchRack;
     CyberWetCleaner roomWetCleaner;
     CyberDynamicsStage roomAmbComp;
 
-    StereoBiquad mainProxShelf, farPhaseHpf;
+    StereoBiquad mainProxShelf, farPhaseHpf, farDirHpf;
     StereoBiquad roomLowShelf, roomMidPeak, roomHighShelf, roomAirTailShelf;
     StereoBiquad roomBoomDip, roomSubHpf, deMudHpf, deMudDip;
 };
