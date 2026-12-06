@@ -1,1 +1,29 @@
+name: Build Shangri-Lab 2077 (AU)
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  build-macos-au:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64"
+
+      - name: Build AU Plugin
+        run: cmake --build build --config Release --target ShangriLab2077_AU --parallel
+
+      - name: Ad-Hoc Codesign AU
+        run: codesign --force --deep --sign - "build/ShangriLab2077_artefacts/Release/AU/Shangri-Lab 2077.component"
+
+      - name: Upload AU Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ShangriLab2077-AU
+          path: build/ShangriLab2077_artefacts/Release/AU/Shangri-Lab 2077.component
 
