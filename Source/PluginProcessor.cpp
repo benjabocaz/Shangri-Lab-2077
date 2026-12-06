@@ -90,12 +90,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseInvert", "Polarity Invert", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("hqMode", "Mixing 2x HQ (OFF = Tracking 0ms)", true));
 
-    // Rack Izquierdo: CYBER FX (Bitcrush + VHS Warble) + Dimension + Harmonizer Mode + Drive
-    p.push_back (std::make_unique<juce::AudioParameterBool> ("cyberFxOn", "Cyber FX Power", false));
+    // Rack Izquierdo: CYBER FX (Default ON + Post-Stage con perillas en 0.00 -> 0% CPU en reposo, afecta CORE al mover!)
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("cyberFxOn", "Cyber FX Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "cyberFxRoute", "Cyber FX Routing", juce::StringArray { "Pre-Stage", "Post-Stage", "Wet Only" }, 2));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("bitcrushAmt", "Bitcrush / SRR", 0.0f, 1.0f, 0.25f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warbleAmt",   "VHS Warble",     0.0f, 1.0f, 0.28f));
+        "cyberFxRoute", "Cyber FX Routing", juce::StringArray { "Pre-Stage", "Post-Stage", "Wet Only" }, 1));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("bitcrushAmt", "Bitcrush / SRR", 0.0f, 1.0f, 0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warbleAmt",   "VHS Warble",     0.0f, 1.0f, 0.00f));
 
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "source", "Stage Source", juce::StringArray {
@@ -105,10 +105,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "room", "Dimension", juce::StringArray { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "mic2HarmMode", "Harmonizer Mode", juce::StringArray { "+1 OCT Shimmer", "+5TH Cyber", "DETUNE (Discord)" }, 0));
+        "mic2HarmMode", "Stand 2 Mode", juce::StringArray { "DETUNE (Discord)", "CYBER CHORUS", "CYBER SLAP" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "driveMode", "Cyber Drive Mode", juce::StringArray { "Wavefolder", "Industrial Fuzz", "Dark VHS Tape" }, 2));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("driveAmount", "Cyber Drive", 0.0f, 1.0f, 0.20f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("driveAmount", "Cyber Drive", 0.0f, 1.0f, 0.24f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("inputGain",   "Input (dB)", -18.0f, 18.0f, 0.0f));
 
     // Centro: 3D CYBER STAGE + FREEZE + FLIP (Atril 2 -> -1 OCT | Atriles 3+4 -> REVERSE)
@@ -121,38 +121,38 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread",  "Harm / Wide", 0.0f, 1.5f, 1.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Air / Tail",  0.0f, 1.0f, 0.48f));
 
-    // 4 Atriles: 1:CORE, 2:HARMONIZER (FLIP=-1 OCT), 3:FAR L (FLIP=REV L), 4:FAR R (FLIP=REV R)
+    // 4 Atriles: 1:CORE, 2:HARM (DETUNE/CHORUS/SLAP | FLIP=-1 OCT), 3:FAR L (FLIP=REV L), 4:FAR R (FLIP=REV R)
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1X",    "Core X",     -1.0f, 1.0f,  0.00f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Y",    "Core Y",      0.0f, 1.0f,  0.16f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Gain", "Core Level",  0.0f, 1.5f,  1.00f));
 
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2X",    "Harmonizer X",     -1.0f, 1.0f,  0.00f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Y",    "Harmonizer Y",      0.0f, 1.0f,  0.45f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "Harmonizer Level",  0.0f, 1.5f,  0.24f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2X",    "Stand 2 X",     -1.0f, 1.0f,  0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Y",    "Stand 2 Y",      0.0f, 1.0f,  0.45f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "Stand 2 Level",  0.0f, 1.5f,  0.26f));
 
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3X",    "Far L X",     -1.0f, 1.0f, -0.56f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Y",    "Far L Y",      0.0f, 1.0f,  0.68f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Far L Level",  0.0f, 1.5f,  0.26f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3X",    "Far L X",     -1.0f, 1.0f, -0.58f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Y",    "Far L Y",      0.0f, 1.0f,  0.65f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Far L Level",  0.0f, 1.5f,  0.30f));
 
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4X",    "Far R X",     -1.0f, 1.0f,  0.56f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y",    "Far R Y",      0.0f, 1.0f,  0.68f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Far R Level",  0.0f, 1.5f,  0.26f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4X",    "Far R X",     -1.0f, 1.0f,  0.58f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y",    "Far R Y",      0.0f, 1.0f,  0.65f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Far R Level",  0.0f, 1.5f,  0.30f));
 
-    // Rack Derecho: GLITCH DELAY & SHIMMER
+    // Rack Derecho: GLITCH & SHIMMER (v1.1: Octave Shimmer Delay reemplaza Crystallizer!)
     p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Glitch / Shimmer Power", true));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("delaySync", "BPM Sync", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "chamberType", "Glitch / Shimmer Mode", juce::StringArray {
             "Reverse Sync Delay",
-            "Crystallizer (+1Oct/+5th)",
+            "Octave Shimmer Delay",
             "Dark Shimmer Hall",
             "Metallic Slap / Tunnel",
             "Custom WAV IR"
-        }, 2));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberMix",      "Send Mix",       0.0f, 1.0f,   0.20f));
+        }, 1));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberMix",      "Send Mix",       0.0f, 1.0f,   0.22f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberDecay",    "Feedback/Decay", 0.10f, 1.0f,  0.58f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberPreDelay", "Time / Note",    0.0f, 600.0f, 250.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberWidth",    "Stereo Width",   0.0f, 1.5f,   1.10f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberWidth",    "Stereo Width",   0.0f, 1.5f,   1.15f));
 
     // Rack Abajo Izquierda: LO-FI GRAPHIC EQ (6 Bandas Neon + HPF / LPF Resonantes)
     p.push_back (std::make_unique<juce::AudioParameterBool> ("eqOn", "Lo-Fi EQ Power", true));
@@ -182,8 +182,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
         "compType", "Dynamics Mode", juce::StringArray {
             "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer"
         }, 0));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -48.0f, 0.0f, -16.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix",    "Dynamics Mix",     0.0f, 1.0f,   0.35f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -48.0f, 0.0f, -18.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix",    "Dynamics Mix",     0.0f, 1.0f,   0.50f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScLink",   "SC Stereo Link", true));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScFilter", "SC HPF Filter",  false));
 
@@ -510,7 +510,7 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
             dryTapBuffer.copyFrom (0, 0, src, 0, 0, numSamples);
             dryTapBuffer.copyFrom (1, 0, src, 1, 0, numSamples);
 
-            // En modo Wet Only, el envio a Glitch Delay / Shimmer recibe Bitcrush + Warble completo
+            // En modo Wet Only, el envio a Glitch & Shimmer recibe Bitcrush + Warble completo
             if (fxOn && fxRoute == 2)
             {
                 juce::AudioBuffer<float> feedView (dryTapBuffer.getArrayOfWritePointers(), 2, numSamples);
