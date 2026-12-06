@@ -849,12 +849,18 @@ public:
         shimmerDiffuser.prepare (sr);
         shimmerPitch.prepare (sr, 52.0f, 0.12f, 0.62f);
 
-        fbHpf.prepare (sr);      fbHpf.setHighPass     (150.0f,  0.7071f);
-        fbLpf.prepare (sr);      fbLpf.setLowPass      (6800.0f, 0.72f);
-        octSilkHpf.prepare (sr); octSilkHpf.setHighPass(280.0f,  0.7071f);
-        octSilkLpf.prepare (sr); octSilkLpf.setLowPass (5800.0f, 0.7071f);
-        shimmerLpf.prepare (sr); shimmerLpf.setLowPass (7600.0f, 0.72f);
-        outHpf.prepare (sr);     outHpf.setHighPass    (75.0f,   0.7071f);
+        fbHpf.prepare (sr);           fbHpf.setHighPass     (160.0f,  0.7071f);
+        fbLpf.prepare (sr);           fbLpf.setLowPass      (4600.0f, 0.72f);
+        octPreHpf.prepare (sr);       octPreHpf.setHighPass (200.0f,  0.7071f);
+        octPreLpf.prepare (sr);       octPreLpf.setLowPass  (4800.0f, 0.72f);
+        octFormantWarm.prepare (sr);  octFormantWarm.setPeak(420.0f,   4.2f, 0.85f);
+        octFormantDip1.prepare (sr);  octFormantDip1.setPeak(1750.0f, -6.5f, 1.15f);
+        octFormantDip2.prepare (sr);  octFormantDip2.setPeak(3600.0f, -5.5f, 1.25f);
+        octSilkHpf.prepare (sr);      octSilkHpf.setHighPass(220.0f,  0.7071f);
+        octSilkLpf.prepare (sr);      octSilkLpf.setLowPass (3900.0f, 0.7071f);
+        octSilkLpf2.prepare (sr);     octSilkLpf2.setLowPass(3900.0f, 0.7071f);
+        shimmerLpf.prepare (sr);      shimmerLpf.setLowPass (7200.0f, 0.72f);
+        outHpf.prepare (sr);          outHpf.setHighPass    (75.0f,   0.7071f);
 
         smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtk = 1.0f - std::exp (-1.0f / (0.005f * fs));
@@ -882,7 +888,9 @@ public:
         shimmerFdn.reset();
         shimmerDiffuser.reset();
         shimmerPitch.reset();
-        fbHpf.reset(); fbLpf.reset(); octSilkHpf.reset(); octSilkLpf.reset(); shimmerLpf.reset(); outHpf.reset();
+        fbHpf.reset(); fbLpf.reset(); octPreHpf.reset(); octPreLpf.reset();
+        octFormantWarm.reset(); octFormantDip1.reset(); octFormantDip2.reset();
+        octSilkHpf.reset(); octSilkLpf.reset(); octSilkLpf2.reset(); shimmerLpf.reset(); outHpf.reset();
         customConvolver.reset();
         smDelaySamps = 0.0f;
         delayInit = false;
@@ -1047,20 +1055,19 @@ public:
                 grainWritePos = (grainWritePos + 1) & grainMask;
             }
         }
-        else if (mode == 1) // 1: OCTAVE SHIMMER DELAY (Ping-Pong Sync + Octavador Seda + Reverb Difusa)
+        else if (mode == 1) // 1: OCTAVE SHIMMER DELAY (Pre +1 OCT Formant-Down -> Delay Sync -> Nebulosa Reverb)
         {
             if (mode != lastModeIdx || std::abs (decayFb - lastFdnDecay) > 0.004f)
             {
-                static constexpr std::array<float, 8> octDelays { 29.3f, 38.9f, 48.7f, 59.9f, 72.7f, 86.3f, 102.1f, 118.7f };
-                const float rt60 = 1.55f + decayFb * 4.65f;
-                shimmerFdn.setProfile (octDelays, rt60, 0.36f, 0.58f, 145.0f);
+                static constexpr std::array<float, 8> octDelays { 31.7f, 41.9f, 52.3f, 64.1f, 77.3f, 91.9f, 107.3f, 124.7f };
+                const float rt60 = 2.40f + decayFb * 5.20f;
+                shimmerFdn.setProfile (octDelays, rt60, 0.42f, 0.78f, 140.0f);
                 lastModeIdx  = mode;
                 lastFdnDecay = decayFb;
             }
 
-            const float fbGain    = freezeOn ? 0.96f : std::clamp (0.24f + decayFb * 0.52f, 0.15f, 0.78f);
-            const float octFeed   = std::clamp (0.34f + decayFb * 0.24f, 0.25f, 0.58f);
-            const float maxD      = static_cast<float> (delaySize - 16);
+            const float fbGain = freezeOn ? 0.94f : std::clamp (0.22f + decayFb * 0.52f, 0.14f, 0.74f);
+            const float maxD   = static_cast<float> (delaySize - 16);
 
             float* dL = delayStorage.data();
             float* dR = dL + delaySize;
@@ -1072,7 +1079,32 @@ public:
                 const float inL = freezeOn ? 0.0f : fL[i];
                 const float inR = freezeOn ? 0.0f : fR[i];
 
-                // Ping-pong estereo musical (L en tiempo exacto, R en 0.75x o 0.5x para textura ancha)
+                // 1. Pre-acondicionamiento suave (elimina subgraves y sibilancias duras antes del octavador)
+                const float preL = octPreLpf.processSample (0, octPreHpf.processSample (0, inL));
+                const float preR = octPreLpf.processSample (1, octPreHpf.processSample (1, inR));
+
+                // 2. +1 OCT estereo con micro-desafinacion organica (clavado en +1 OCT, nunca sube a +2/+3)
+                float rawOctL = 0.0f, rawOctR = 0.0f;
+                shimmerPitch.processStereoSample (preL, preR, 2.003f, 1.996f, rawOctL, rawOctR);
+
+                // 3. Esculpido Formant-Down (baja el centro espectral manteniendo +1 OCT:
+                //    cuerpo calido +4.2dB @ 420Hz, corte anti-ardilla -6.5dB @ 1.75kHz y -5.5dB @ 3.6kHz,
+                //    filtro seda 24dB/oct @ 3.9kHz + redondeo suave de cinta)
+                float fOctL = octSilkHpf.processSample     (0, rawOctL);
+                fOctL       = octFormantWarm.processSample (0, fOctL);
+                fOctL       = octFormantDip1.processSample (0, fOctL);
+                fOctL       = octFormantDip2.processSample (0, fOctL);
+                fOctL       = octSilkLpf2.processSample    (0, octSilkLpf.processSample (0, fOctL));
+                fOctL       = CyberDspFast::fastTanh (fOctL * 1.15f) * 0.87f;
+
+                float fOctR = octSilkHpf.processSample     (1, rawOctR);
+                fOctR       = octFormantWarm.processSample (1, fOctR);
+                fOctR       = octFormantDip1.processSample (1, fOctR);
+                fOctR       = octFormantDip2.processSample (1, fOctR);
+                fOctR       = octSilkLpf2.processSample    (1, octSilkLpf.processSample (1, fOctR));
+                fOctR       = CyberDspFast::fastTanh (fOctR * 1.15f) * 0.87f;
+
+                // 4. Delay Ping-Pong Sync alimentado por +1 OCT Formant-Down (74%) + ancla calida (26%)
                 const float dTapL = std::clamp (smDelaySamps, 16.0f, maxD);
                 const float dTapR = std::clamp (smDelaySamps * 0.75f, 16.0f, maxD);
                 float tapL = readRingFrac (dL, delayWritePos, delayMask, delaySize, dTapL);
@@ -1081,29 +1113,25 @@ public:
                 tapL = fbLpf.processSample (0, fbHpf.processSample (0, tapL));
                 tapR = fbLpf.processSample (1, fbHpf.processSample (1, tapR));
 
-                // Octavador +1 OCT suave con ligera desafinacion L/R y filtro seda (280 Hz - 5.8 kHz)
-                float rawOctL = 0.0f, rawOctR = 0.0f;
-                shimmerPitch.processStereoSample (tapL, tapR, 2.002f, 1.995f, rawOctL, rawOctR);
-                const float silkOctL = octSilkLpf.processSample (0, octSilkHpf.processSample (0, rawOctL));
-                const float silkOctR = octSilkLpf.processSample (1, octSilkHpf.processSample (1, rawOctR));
-
-                // Realimentacion ping-pong cruzada que mezcla eco calido + florecimiento +1 Oct
-                const float nextL = inL + (tapR * (1.0f - octFeed * 0.45f) + silkOctR * octFeed) * fbGain;
-                const float nextR = inR + (tapL * (1.0f - octFeed * 0.45f) + silkOctL * octFeed) * fbGain;
+                const float feedDelayL = fOctL * 0.74f + preL * 0.26f;
+                const float feedDelayR = fOctR * 0.74f + preR * 0.26f;
+                const float nextL = feedDelayL + tapR * fbGain;
+                const float nextR = feedDelayR + tapL * fbGain;
                 dL[delayWritePos] = CyberDspFast::fastTanh (nextL * 0.88f) / 0.88f;
                 dR[delayWritePos] = CyberDspFast::fastTanh (nextR * 0.88f) / 0.88f;
 
-                // Envia eco + octava sedosa a la reverb difusa SIMD para fundirlo musicalmente
-                float revInL = tapL * 0.55f + silkOctL * 0.65f;
-                float revInR = tapR * 0.55f + silkOctR * 0.65f;
-                shimmerDiffuser.processStereo (revInL, revInR, 0.58f);
+                // 5. Nebulosa Reverb Cloud (Difusor 2 etapas + Hadamard FDN 8 lineas SIMD)
+                //    Los ecos octavados entran a la nube y se derriten encima de la pista!
+                float cloudInL = tapL * 0.82f + fOctL * 0.22f;
+                float cloudInR = tapR * 0.82f + fOctR * 0.22f;
+                shimmerDiffuser.processStereo (cloudInL, cloudInR, 0.64f);
 
-                float bloomL = 0.0f, bloomR = 0.0f;
-                shimmerFdn.processStereo (revInL, revInR, bloomL, bloomR, freezeOn);
+                float nebulaL = 0.0f, nebulaR = 0.0f;
+                shimmerFdn.processStereo (cloudInL, cloudInR, nebulaL, nebulaR, freezeOn);
 
-                // Salida balanceada: eco ritmico claro + halo de octava + cola reverb cinematografica
-                sL[i] = tapL * 0.46f + silkOctL * 0.24f + bloomL * 0.72f;
-                sR[i] = tapR * 0.46f + silkOctR * 0.24f + bloomR * 0.72f;
+                // Salida 100% nebulosa musical (cero octava cruda seca al frente)
+                sL[i] = nebulaL * 0.94f + cloudInL * 0.20f;
+                sR[i] = nebulaR * 0.94f + cloudInR * 0.20f;
 
                 delayWritePos = (delayWritePos + 1) & delayMask;
             }
@@ -1281,7 +1309,9 @@ private:
     CyberHadamardFDN shimmerFdn;
     CyberStereoDiffuserN<2> shimmerDiffuser;
     DualTapPitchShifter shimmerPitch;
-    StereoBiquad fbHpf, fbLpf, octSilkHpf, octSilkLpf, shimmerLpf, outHpf;
+    StereoBiquad fbHpf, fbLpf, octPreHpf, octPreLpf;
+    StereoBiquad octFormantWarm, octFormantDip1, octFormantDip2;
+    StereoBiquad octSilkHpf, octSilkLpf, octSilkLpf2, shimmerLpf, outHpf;
 
     float smoothCoeff = 0.001f, smDelaySamps = 0.0f;
     float duckAtk = 0.005f, duckRel = 0.0002f, duckEnv = 0.0f;
@@ -1473,7 +1503,9 @@ public:
     void loadCustomIR (const juce::File& file) { glitchRack.loadCustomIR (file); }
     juce::String getLoadedIRName() const       { return glitchRack.getLoadedIRName(); }
 
-    void processCyberRoom (juce::AudioBuffer<float>& buffer, const CyberRoomConfig& cfg) noexcept
+    void processCyberRoom (juce::AudioBuffer<float>& buffer,
+                           const CyberRoomConfig& cfg,
+                           juce::AudioBuffer<float>* mainTapOut = nullptr) noexcept
     {
         if (buffer.getNumChannels() < 2) return;
 
@@ -1581,8 +1613,10 @@ public:
             }
 
             const float dcFactor = distMeters[s] / std::max (1.0f, critDistM);
-            targetDirW[s] = 1.0f / (1.0f + dcFactor * (s == 0 ? 0.48f : 0.92f));
-            targetAmbW[s] = std::clamp (0.22f + (1.0f - targetDirW[s]) * 1.20f, 0.18f, 1.40f);
+            const float rawDirW  = 1.0f / (1.0f + dcFactor * (s == 0 ? 0.48f : 0.92f));
+            // Piso sutil (0.42) en FAR L/R para que no se apaguen al fondo sin alterar presets
+            targetDirW[s] = (s >= 2) ? std::max (0.42f, rawDirW) : rawDirW;
+            targetAmbW[s] = std::clamp (0.22f + (1.0f - rawDirW) * 1.20f, 0.18f, 1.40f);
 
             const float distWallL = std::max (0.45f, (roomW * 0.5f) + mx);
             const float distWallR = std::max (0.45f, (roomW * 0.5f) - mx);
@@ -1613,7 +1647,9 @@ public:
             }
         }
 
-        const float targetSumNorm = (totalGainSum > 1.15f) ? (1.0f / std::sqrt (totalGainSum * 0.86f)) : 1.0f;
+        // Suma aditiva pura de consola: subir 2:HARM o 3/4:FAR nunca baja la presencia de 1:CORE!
+        (void) totalGainSum;
+        constexpr float targetSumNorm = 1.0f;
         if (sumW > 0.001f) { avgMx /= sumW; avgMy /= sumW; }
         else               { avgMx = 0.0f;  avgMy = roomD * 0.25f; }
 
@@ -1754,6 +1790,13 @@ public:
         const int  srcMode      = cfg.sourceIdx;
 
         // Mini-bloques de 64 muestras (vive en cache L1)
+        const bool captureMainTap = (mainTapOut != nullptr)
+                                 && (cfg.modeIdx == 1)
+                                 && (mainTapOut->getNumChannels() >= 2)
+                                 && (mainTapOut->getNumSamples() >= numSamples);
+        float* mainTapL = captureMainTap ? mainTapOut->getWritePointer (0) : nullptr;
+        float* mainTapR = captureMainTap ? mainTapOut->getWritePointer (1) : nullptr;
+
         constexpr int kChunk = 64;
         alignas(16) float mainBufL[kChunk], mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk],  ambBufR[kChunk];
@@ -2104,20 +2147,50 @@ public:
                 if (doParCrush)
                     roomAmbComp.processParallelCrushBlock (ambBufL, ambBufR, chunk, cfg.roomParallelAmt);
 
-                for (int k = 0; k < chunk; ++k)
+                if (captureMainTap)
                 {
-                    const float sc = normBuf[k];
-                    left[offset + k]  = (mainBufL[k] + ambBufL[k]) * sc;
-                    right[offset + k] = (mainBufR[k] + ambBufR[k]) * sc;
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        const float sc = normBuf[k];
+                        mainTapL[offset + k] = mainBufL[k] * sc;
+                        mainTapR[offset + k] = mainBufR[k] * sc;
+                        left[offset + k]     = (mainBufL[k] + ambBufL[k]) * sc;
+                        right[offset + k]    = (mainBufR[k] + ambBufR[k]) * sc;
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        const float sc = normBuf[k];
+                        left[offset + k]  = (mainBufL[k] + ambBufL[k]) * sc;
+                        right[offset + k] = (mainBufR[k] + ambBufR[k]) * sc;
+                    }
                 }
             }
             else
             {
-                for (int k = 0; k < chunk; ++k)
+                if (captureMainTap)
                 {
-                    const float sc = normBuf[k];
-                    left[offset + k]  = mainBufL[k] * sc;
-                    right[offset + k] = mainBufR[k] * sc;
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        const float sc = normBuf[k];
+                        const float oL = mainBufL[k] * sc;
+                        const float oR = mainBufR[k] * sc;
+                        mainTapL[offset + k] = oL;
+                        mainTapR[offset + k] = oR;
+                        left[offset + k]     = oL;
+                        right[offset + k]    = oR;
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        const float sc = normBuf[k];
+                        left[offset + k]  = mainBufL[k] * sc;
+                        right[offset + k] = mainBufR[k] * sc;
+                    }
                 }
             }
         }
