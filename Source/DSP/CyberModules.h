@@ -550,9 +550,9 @@ private:
 };
 
 //==============================================================================
-// Rack Izquierdo: CyberFxStage (Bitcrush / SRR + VHS Dark Warble)
-// - Puede rutearse Pre-Stage, Post-Stage o Wet Only (deja voz/sinte intacto!)
-// - Memoria ajustada al milimetro (~16 KB total, 100% L1-friendly)
+// Rack Izquierdo: CyberFxStage v1.1 (Bitcrush / SRR + VHS Dark Warble Musical)
+// - Curva responsiva desde 0.12 para Bitcrush y Warble 100% wet (sin comb-filter)
+// - Memoria ajustada al milimetro (~32 KB total, 100% L1-friendly)
 //==============================================================================
 class CyberFxStage
 {
@@ -562,7 +562,7 @@ public:
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         const float fs = static_cast<float> (sr);
 
-        const size_t needed = std::max<size_t> (128, static_cast<size_t> (sr * 0.032) + 16);
+        const size_t needed = std::max<size_t> (128, static_cast<size_t> (sr * 0.042) + 16);
         bufSize = 1;
         while (bufSize < needed) bufSize <<= 1;
         mask = bufSize - 1;
@@ -570,15 +570,15 @@ public:
         writePos = 0;
 
         postSmoothLpf.prepare (sr);
-        postSmoothLpf.setLowPass (13500.0f, 0.7071f);
+        postSmoothLpf.setLowPass (11500.0f, 0.7071f);
 
-        smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
-        lfoInc1L    = juce::MathConstants<float>::twoPi * 0.62f / fs;
-        lfoInc1R    = juce::MathConstants<float>::twoPi * 0.71f / fs;
-        lfoInc2L    = juce::MathConstants<float>::twoPi * 3.85f / fs;
-        lfoInc2R    = juce::MathConstants<float>::twoPi * 4.35f / fs;
-        baseDelay   = 0.0085f * fs;
-        fsOver1950  = fs / 1950.0f;
+        smoothCoeff = 1.0f - std::exp (-1.0f / (0.022f * fs));
+        lfoInc1L    = juce::MathConstants<float>::twoPi * 0.58f / fs;
+        lfoInc1R    = juce::MathConstants<float>::twoPi * 0.69f / fs;
+        lfoInc2L    = juce::MathConstants<float>::twoPi * 4.60f / fs;
+        lfoInc2R    = juce::MathConstants<float>::twoPi * 5.30f / fs;
+        baseDelay   = 0.0145f * fs;
+        fsOver1450  = fs / 1450.0f;
 
         wasActive = false;
         reset();
@@ -589,8 +589,8 @@ public:
         std::fill (ringStorage.begin(), ringStorage.end(), 0.0f);
         writePos = 0;
         postSmoothLpf.reset();
-        ph1L = 0.0f; ph1R = 1.4f;
-        ph2L = 0.7f; ph2R = 2.9f;
+        ph1L = 0.0f; ph1R = 1.57f;
+        ph2L = 0.7f; ph2R = 2.90f;
         holdL = holdR = 0.0f;
         srrCounter = 0.0f;
         smCrush = smWarble = 0.0f;
@@ -654,7 +654,7 @@ public:
             float xL = L[i];
             float xR = R[i];
 
-            // 1. VHS / Cyber Tape Warble (Wow + Flutter asimetrico L/R)
+            // 1. VHS / Cyber Tape Warble (100% wet pitch drift sin comb-filtering!)
             if (doWarble)
             {
                 ph1L += lfoInc1L; if (ph1L >= twoPi) ph1L -= twoPi;
@@ -665,31 +665,33 @@ public:
                 bufL[wp] = xL;
                 bufR[wp] = xR;
 
-                const float wDepth = (smWarble * smWarble * 0.0046f + smWarble * 0.0012f) * fs;
-                const float modL = (0.72f * CyberDspFast::fastSin (ph1L) + 0.28f * CyberDspFast::fastSin (ph2L)) * wDepth;
-                const float modR = (0.72f * CyberDspFast::fastSin (ph1R) + 0.28f * CyberDspFast::fastSin (ph2R)) * wDepth;
+                // Wow profundo + flutter VHS claramente audible desde 0.15
+                const float wDepth = (smWarble * 0.0022f + smWarble * smWarble * 0.0078f) * fs;
+                const float modL = (0.68f * CyberDspFast::fastSin (ph1L) + 0.32f * CyberDspFast::fastSin (ph2L)) * wDepth;
+                const float modR = (0.68f * CyberDspFast::fastSin (ph1R) + 0.32f * CyberDspFast::fastSin (ph2R)) * wDepth;
 
                 const float wL = readFrac (bufL, wp, lMask, baseDelay + modL);
                 const float wR = readFrac (bufR, wp, lMask, baseDelay + modR);
 
-                const float mixW = std::clamp (smWarble * 1.45f, 0.0f, 1.0f);
+                // Crossfade ultracorto (0..0.06) y luego 100% wet para pitch wobble real
+                const float mixW = std::clamp (smWarble * 16.0f, 0.0f, 1.0f);
                 xL = xL + (wL - xL) * mixW;
                 xR = xR + (wR - xR) * mixW;
                 wp = (wp + 1) & lMask;
             }
 
-            // 2. Bitcrush & Sample-Rate Reduction (16-bit -> 4-bit, SR -> ~1.9 kHz)
+            // 2. Bitcrush & Sample-Rate Reduction (audible y musical desde 0.12)
             if (doCrush)
             {
-                const float cCurve = smCrush * smCrush;
-                const float stepSamps = 1.0f + cCurve * fsOver1950;
+                const float cCurve = smCrush * std::sqrt (std::max (0.0001f, smCrush));
+                const float stepSamps = 1.0f + (0.18f * smCrush + 0.82f * cCurve) * fsOver1450;
                 srrCounter += 1.0f;
                 if (srrCounter >= stepSamps)
                 {
                     srrCounter -= stepSamps;
                     if (srrCounter >= stepSamps) srrCounter = 0.0f;
 
-                    const float bits = juce::jmap (smCrush, 0.0f, 1.0f, 14.0f, 3.8f);
+                    const float bits = juce::jmap (smCrush, 0.0f, 1.0f, 10.5f, 3.2f);
                     const float levels = CyberDspFast::fastExp2 (bits) * 0.5f;
                     const float invLevels = 1.0f / std::max (2.0f, levels);
 
@@ -697,8 +699,8 @@ public:
                     holdR = std::round (std::clamp (xR, -1.5f, 1.5f) * levels) * invLevels;
                 }
 
-                // Suavizado suave para que el bitcrush suene musical y no raspe en 20 kHz
-                const float crushBlend = std::clamp (smCrush * 1.35f, 0.0f, 1.0f);
+                // Alcanza 100% wet en ~0.45 para impacto real sobre CORE y bus
+                const float crushBlend = std::clamp (smCrush * 2.25f, 0.0f, 1.0f);
                 const float cL = postSmoothLpf.processSample (0, holdL);
                 const float cR = postSmoothLpf.processSample (1, holdR);
                 xL = xL + (cL - xL) * crushBlend;
@@ -724,32 +726,34 @@ private:
     }
 
     double sr = 44100.0;
-    size_t bufSize = 2048, mask = 2047, writePos = 0;
+    size_t bufSize = 4096, mask = 4095, writePos = 0;
     std::vector<float> ringStorage;
     StereoBiquad postSmoothLpf;
 
     float smoothCoeff = 0.001f;
     float lfoInc1L = 0.0001f, lfoInc1R = 0.0001f, lfoInc2L = 0.0005f, lfoInc2R = 0.0005f;
-    float ph1L = 0.0f, ph1R = 1.4f, ph2L = 0.7f, ph2R = 2.9f;
-    float baseDelay = 380.0f, fsOver1950 = 24.6f;
+    float ph1L = 0.0f, ph1R = 1.57f, ph2L = 0.7f, ph2R = 2.90f;
+    float baseDelay = 640.0f, fsOver1450 = 33.1f;
     float holdL = 0.0f, holdR = 0.0f, srrCounter = 0.0f;
     float smCrush = 0.0f, smWarble = 0.0f;
     bool smInit = false, wasActive = false;
 };
 
 //==============================================================================
-// CyberDriveNonlinear (2x HQ en MIXING / 1x en TRACKING — 0 aliasing)
-// 0: Wavefolder (Cyber Synth) | 1: Industrial Fuzz (Asim) | 2: Dark VHS Tape
+// CyberDriveNonlinear v1.1 (2x HQ en MIXING / 1x en TRACKING — 0 aliasing)
+// 0: Wavefolder (Cyber Synth) | 1: Industrial Fuzz | 2: Dark VHS Tape (Redisenado!)
 //==============================================================================
 class CyberDriveStage
 {
 public:
     void prepare (double sampleRate)
     {
-        const double sr = sampleRate > 0.0 ? sampleRate : 88200.0;
+        sr = sampleRate > 0.0 ? sampleRate : 88200.0;
         const float fs = static_cast<float> (sr);
-        dcCoeff   = std::exp (-juce::MathConstants<float>::twoPi * 6.0f / fs);
-        highCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 7500.0f / fs);
+        dcCoeff     = std::exp (-juce::MathConstants<float>::twoPi * 6.0f   / fs);
+        headBumpC   = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 115.0f / fs);
+        tapeAtkC    = 1.0f - std::exp (-1.0f / (0.0035f * fs));
+        tapeRelC    = 1.0f - std::exp (-1.0f / (0.0550f * fs));
         reset();
     }
 
@@ -758,6 +762,8 @@ public:
         dcIn.fill (0.0f);
         dcOut.fill (0.0f);
         hiLp.fill (0.0f);
+        lowBump.fill (0.0f);
+        tapeEnv.fill (0.0f);
     }
 
     void processStereoBlock (float* L, float* R, size_t numSamples, int driveMode, float amount) noexcept
@@ -767,13 +773,12 @@ public:
 
         float* ptrs[2] { L, R };
         const float lDcC = dcCoeff;
-        const float lHiC = highCoeff;
-        const float gc = std::sqrt (a);
+        const float gc   = std::sqrt (a);
 
         if (driveMode == 0) // WAVEFOLDER (harmonicos cyberpunk brillantes)
         {
-            const float gain  = 1.0f + a * 3.4f;
-            const float blend = std::clamp (a * 1.15f, 0.0f, 0.85f);
+            const float gain  = 1.0f + a * 3.8f;
+            const float blend = std::clamp (a * 1.20f, 0.0f, 0.88f);
             const float norm  = 1.0f / (1.0f + a * 0.45f);
 
             for (size_t c = 0; c < 2; ++c)
@@ -794,10 +799,10 @@ public:
         }
         else if (driveMode == 1) // INDUSTRIAL FUZZ (saturacion asimetrica con cuerpo)
         {
-            const float pre = 1.0f + gc * 4.8f;
-            const float bias = 0.24f * gc;
+            const float pre = 1.0f + gc * 5.4f;
+            const float bias = 0.25f * gc;
             const float bt = CyberDspFast::fastTanh (bias);
-            const float invNorm = 1.0f / (1.0f + gc * 1.65f);
+            const float invNorm = 1.0f / (1.0f + gc * 1.75f);
 
             for (size_t c = 0; c < 2; ++c)
             {
@@ -814,36 +819,56 @@ public:
                 dcIn[c] = lDcIn; dcOut[c] = lDcOut;
             }
         }
-        else // 2: DARK VHS TAPE (calidez oscura con compresion suave de agudos)
+        else // 2: DARK VHS TAPE (calibrado a nivel de mezcla: head bump + rolloff dinamico 14k->4.15k + compresion de cinta)
         {
-            const float pre = 1.0f + gc * 2.4f;
-            const float bias = 0.14f * gc;
-            const float bt = CyberDspFast::fastTanh (bias);
-            const float invScale = 1.0f / (pre * std::max (0.3f, 1.0f - bt * bt));
-            const float darkMix = 0.32f * a;
+            const float fs = static_cast<float> (sr);
+            const float cutoffHz = 14000.0f * CyberDspFast::fastExp2 (-1.75f * a); // 14 kHz -> 4.15 kHz
+            const float lpCoeff  = std::clamp (1.0f - std::exp (-juce::MathConstants<float>::twoPi * cutoffHz / fs), 0.02f, 0.99f);
+            const float bumpAmt  = 0.36f * a;
+            const float preDrive = 1.0f + a * 5.2f;
+            const float bias     = 0.24f * gc;
+            const float bt       = CyberDspFast::fastTanh (bias);
+            const float outNorm  = 1.0f / (1.0f + a * 2.45f);
+            const float compAmt  = 0.85f * a;
+            const float lBumpC   = headBumpC;
+            const float lAtk     = tapeAtkC, lRel = tapeRelC;
 
             for (size_t c = 0; c < 2; ++c)
             {
                 float* data = ptrs[c];
-                float lDcIn = dcIn[c], lDcOut = dcOut[c], lHi = hiLp[c];
+                float lDcIn = dcIn[c], lDcOut = dcOut[c];
+                float lHi = hiLp[c], lLow = lowBump[c], lEnv = tapeEnv[c];
+
                 for (size_t i = 0; i < numSamples; ++i)
                 {
                     const float x = data[i];
-                    lHi += lHiC * (x - lHi);
-                    const float darkened = x - (x - lHi) * darkMix;
-                    const float y = (CyberDspFast::fastTanh (darkened * pre + bias) - bt) * invScale;
-                    const float dc = y - lDcIn + lDcC * lDcOut;
-                    lDcIn = y; lDcOut = dc;
+
+                    // Head bump calido en graves (~115 Hz) + oscurecimiento VHS progresivo
+                    lLow += lBumpC * (x - lLow);
+                    const float warmed = x + lLow * bumpAmt;
+                    lHi  += lpCoeff * (warmed - lHi);
+
+                    // Compresion magnetica suave de cinta + saturacion asimetrica audible a -18 dBFS
+                    const float absH = std::abs (lHi);
+                    lEnv += ((absH > lEnv) ? lAtk : lRel) * (absH - lEnv);
+                    const float tapeComp = 1.0f / (1.0f + lEnv * compAmt);
+
+                    const float sat = (CyberDspFast::fastTanh (lHi * preDrive * tapeComp + bias) - bt) * outNorm;
+                    const float dc  = sat - lDcIn + lDcC * lDcOut;
+                    lDcIn = sat; lDcOut = dc;
                     data[i] = dc;
                 }
-                dcIn[c] = lDcIn; dcOut[c] = lDcOut; hiLp[c] = lHi;
+
+                dcIn[c] = lDcIn; dcOut[c] = lDcOut;
+                hiLp[c] = lHi; lowBump[c] = lLow; tapeEnv[c] = lEnv;
             }
         }
     }
 
 private:
-    float dcCoeff = 0.9996f, highCoeff = 0.35f;
-    std::array<float, 2> dcIn {}, dcOut {}, hiLp {};
+    double sr = 88200.0;
+    float dcCoeff = 0.9996f, headBumpC = 0.008f, tapeAtkC = 0.004f, tapeRelC = 0.0002f;
+    std::array<float, 2> dcIn {}, dcOut {}, hiLp {}, lowBump {}, tapeEnv {};
 };
 
 //==============================================================================
@@ -1082,10 +1107,11 @@ public:
         agcRmsCoeff  = 1.0f - std::exp (-1.0f / (0.180f * fs));
         agcSmCoeff   = 1.0f - std::exp (-1.0f / (0.220f * fs));
 
-        vcaAtk  = std::exp (-1.0f / (0.006f * fs));
-        vcaRel  = std::exp (-1.0f / (0.085f * fs));
-        gateAtk = 1.0f - std::exp (-1.0f / (0.0020f * fs));
-        gateRel = 1.0f - std::exp (-1.0f / (0.0550f * fs));
+        vcaAtk  = std::exp (-1.0f / (0.0030f * fs));
+        vcaRel  = std::exp (-1.0f / (0.0650f * fs));
+        gateAtk = 1.0f - std::exp (-1.0f / (0.0012f * fs));
+        gateRel = 1.0f - std::exp (-1.0f / (0.0680f * fs));
+        gateHoldSamples = std::max (64, static_cast<int> (0.018f * fs));
         parAtk  = std::exp (-1.0f / (0.0004f * fs));
         parRel  = std::exp (-1.0f / (0.0500f * fs));
 
@@ -1103,8 +1129,11 @@ public:
         }
         preRmsSq = postRmsSq = autoTrimDb = 0.0f;
         vcaEnv.fill (0.0f);
+        vcaPreRmsSq = vcaPostRmsSq = vcaAutoTrimDb = 0.0f;
         gateEnv.fill (0.0f);
         gateGain.fill (1.0f);
+        gateHoldCount.fill (0);
+        gateOpenState.fill (false);
         parEnv = 0.0f;
         gainReductionDb.store (0.0f);
     }
@@ -1115,7 +1144,10 @@ public:
         if (nextModel != model)
         {
             preRmsSq = postRmsSq = autoTrimDb = 0.0f;
+            vcaPreRmsSq = vcaPostRmsSq = vcaAutoTrimDb = 0.0f;
             gateGain.fill (1.0f);
+            gateHoldCount.fill (0);
+            gateOpenState.fill (false);
         }
         model = nextModel;
         threshDb = std::clamp (thresholdDb, -48.0f, 0.0f);
@@ -1295,12 +1327,11 @@ public:
 private:
     void processVcaSmashBlock (float* L, float* R, int numSamples, float wetMix, float& frameMaxGr) noexcept
     {
-        constexpr float ratio = 5.0f;
-        constexpr float kneeDb = 4.5f;
-        const float makeupLin = CyberDspFast::fastDbToGain (std::clamp ((-threshDb - 10.0f) * 0.36f, 0.0f, 10.5f));
+        constexpr float ratio  = 8.0f;
+        constexpr float kneeDb = 3.5f;
         const float dryMix = 1.0f - wetMix;
-        const bool doSc = scFilterOn;
-        const bool doLink = stereoLinked;
+        const bool doSc    = scFilterOn;
+        const bool doLink  = stereoLinked;
         float maxGr = frameMaxGr;
 
         auto calcGr = [&] (int ch, float level) noexcept -> float
@@ -1341,8 +1372,36 @@ private:
                 grR = calcGr (1, std::abs (detR));
             }
 
-            const float cL = inL * CyberDspFast::fastDbToGain (-grL) * makeupLin;
-            const float cR = inR * CyberDspFast::fastDbToGain (-grR) * makeupLin;
+            float cL = inL * CyberDspFast::fastDbToGain (-grL);
+            float cR = inR * CyberDspFast::fastDbToGain (-grR);
+
+            // Auto-Gain RMS inteligente (igual que OTT Dark) + pegada armonica de bus
+            const float inEnergy   = 0.5f * (inL * inL + inR * inR);
+            const float postEnergy = 0.5f * (cL * cL + cR * cR);
+            vcaPreRmsSq  += agcRmsCoeff * (inEnergy   - vcaPreRmsSq);
+            vcaPostRmsSq += agcRmsCoeff * (postEnergy - vcaPostRmsSq);
+
+            const float preRms = std::sqrt (std::max (0.0f, vcaPreRmsSq));
+            if (preRms > 0.005f)
+            {
+                const float postRms  = std::sqrt (std::max (0.0f, vcaPostRmsSq));
+                const float ratioDb  = CyberDspFast::fastGainToDb ((preRms + 1.0e-6f) / (postRms + 1.0e-6f)) + 0.8f;
+                const float wantTrim = std::clamp (ratioDb, -1.5f, 18.0f);
+                vcaAutoTrimDb += agcSmCoeff * (wantTrim - vcaAutoTrimDb);
+            }
+
+            const float trimLin = CyberDspFast::fastDbToGain (vcaAutoTrimDb);
+            cL *= trimLin;
+            cR *= trimLin;
+
+            const float avgGr = 0.5f * (grL + grR);
+            if (avgGr > 2.0f)
+            {
+                const float glue = 1.0f + std::clamp ((avgGr - 2.0f) * 0.045f, 0.0f, 0.55f);
+                cL = CyberDspFast::fastTanh (cL * glue) / glue;
+                cR = CyberDspFast::fastTanh (cR * glue) / glue;
+            }
+
             L[i] = inL * dryMix + cL * wetMix;
             R[i] = inR * dryMix + cR * wetMix;
 
@@ -1354,12 +1413,37 @@ private:
 
     void processGateSlicerBlock (float* L, float* R, int numSamples, float wetMix, float& frameMaxGr) noexcept
     {
-        const float openThreshLin = CyberDspFast::fastDbToGain (threshDb - 6.0f);
-        const float closeThreshLin = openThreshLin * 0.70f;
+        // Threshold directo real (-48..0 dB) + histeresis 3.5 dB + hold 18 ms + cierre real (-60 dB)
+        const float openThreshLin  = CyberDspFast::fastDbToGain (threshDb);
+        const float closeThreshLin = CyberDspFast::fastDbToGain (threshDb - 3.5f);
         const float dryMix = 1.0f - wetMix;
-        const bool doSc = scFilterOn;
-        const bool doLink = stereoLinked;
+        const bool doSc    = scFilterOn;
+        const bool doLink  = stereoLinked;
+        const int  holdMax = gateHoldSamples;
         float maxGr = frameMaxGr;
+
+        auto stepGateChannel = [&] (size_t c, float det) noexcept -> float
+        {
+            gateEnv[c] += ((det > gateEnv[c]) ? gateAtk : gateRel) * (det - gateEnv[c]);
+            if (gateEnv[c] >= openThreshLin)
+            {
+                gateOpenState[c] = true;
+                gateHoldCount[c] = holdMax;
+            }
+            else if (gateOpenState[c])
+            {
+                if (gateEnv[c] >= closeThreshLin)
+                    gateHoldCount[c] = holdMax;
+                else if (gateHoldCount[c] > 0)
+                    --gateHoldCount[c];
+                else
+                    gateOpenState[c] = false;
+            }
+
+            const float targetG = gateOpenState[c] ? 1.0f : 0.001f;
+            gateGain[c] += ((targetG > gateGain[c]) ? gateAtk : gateRel) * (targetG - gateGain[c]);
+            return gateGain[c];
+        };
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -1368,32 +1452,25 @@ private:
             const float detL = std::abs (doSc ? scHpf.processSample (0, inL) : inL);
             const float detR = std::abs (doSc ? scHpf.processSample (1, inR) : inR);
 
+            float gL = 1.0f, gR = 1.0f;
             if (doLink)
             {
-                const float det = std::max (detL, detR);
-                gateEnv[0] += ((det > gateEnv[0]) ? gateAtk : gateRel) * (det - gateEnv[0]);
-                const float targetG = (gateEnv[0] >= openThreshLin) ? 1.0f
-                                    : ((gateEnv[0] <= closeThreshLin) ? 0.02f
-                                       : juce::jmap (gateEnv[0], closeThreshLin, openThreshLin, 0.02f, 1.0f));
-                gateGain[0] += ((targetG > gateGain[0]) ? gateAtk : gateRel) * (targetG - gateGain[0]);
-                gateGain[1] = gateGain[0];
+                gL = gR = stepGateChannel (0, std::max (detL, detR));
+                gateEnv[1]       = gateEnv[0];
+                gateGain[1]      = gateGain[0];
+                gateHoldCount[1] = gateHoldCount[0];
+                gateOpenState[1] = gateOpenState[0];
             }
             else
             {
-                gateEnv[0] += ((detL > gateEnv[0]) ? gateAtk : gateRel) * (detL - gateEnv[0]);
-                gateEnv[1] += ((detR > gateEnv[1]) ? gateAtk : gateRel) * (detR - gateEnv[1]);
-                const float tL = (gateEnv[0] >= openThreshLin) ? 1.0f : ((gateEnv[0] <= closeThreshLin) ? 0.02f
-                               : juce::jmap (gateEnv[0], closeThreshLin, openThreshLin, 0.02f, 1.0f));
-                const float tR = (gateEnv[1] >= openThreshLin) ? 1.0f : ((gateEnv[1] <= closeThreshLin) ? 0.02f
-                               : juce::jmap (gateEnv[1], closeThreshLin, openThreshLin, 0.02f, 1.0f));
-                gateGain[0] += ((tL > gateGain[0]) ? gateAtk : gateRel) * (tL - gateGain[0]);
-                gateGain[1] += ((tR > gateGain[1]) ? gateAtk : gateRel) * (tR - gateGain[1]);
+                gL = stepGateChannel (0, detL);
+                gR = stepGateChannel (1, detR);
             }
 
-            L[i] = inL * (dryMix + gateGain[0] * wetMix);
-            R[i] = inR * (dryMix + gateGain[1] * wetMix);
+            L[i] = inL * (dryMix + gL * wetMix);
+            R[i] = inR * (dryMix + gR * wetMix);
 
-            const float minG = std::min (gateGain[0], gateGain[1]);
+            const float minG = std::min (gL, gR);
             const float grDb = std::clamp (-CyberDspFast::fastGainToDb (minG + 1.0e-5f), 0.0f, 24.0f);
             if (grDb > maxGr) maxGr = grDb;
         }
@@ -1415,8 +1492,14 @@ private:
 
     float vcaAtk = 0.98f, vcaRel = 0.999f;
     std::array<float, 2> vcaEnv { 0.0f, 0.0f };
+    float vcaPreRmsSq = 0.0f, vcaPostRmsSq = 0.0f, vcaAutoTrimDb = 0.0f;
+
     float gateAtk = 0.01f, gateRel = 0.001f;
+    int gateHoldSamples = 792;
     std::array<float, 2> gateEnv { 0.0f, 0.0f }, gateGain { 1.0f, 1.0f };
+    std::array<int, 2>   gateHoldCount { 0, 0 };
+    std::array<bool, 2>  gateOpenState { false, false };
+
     float parAtk = 0.95f, parRel = 0.998f, parEnv = 0.0f;
     std::atomic<float> gainReductionDb { 0.0f };
 };
