@@ -578,6 +578,7 @@ public:
         lfoInc2L    = juce::MathConstants<float>::twoPi * 3.85f / fs;
         lfoInc2R    = juce::MathConstants<float>::twoPi * 4.35f / fs;
         baseDelay   = 0.0085f * fs;
+        fsOver1950  = fs / 1950.0f;
 
         wasActive = false;
         reset();
@@ -629,6 +630,14 @@ public:
         const bool doWarble = (tWarble > 0.002f || smWarble > 0.002f);
         const bool doCrush  = (tCrush  > 0.002f || smCrush  > 0.002f);
 
+        const bool fxMoving = (std::abs (tCrush - smCrush) > 1.0e-4f)
+                           || (std::abs (tWarble - smWarble) > 1.0e-4f);
+        if (! fxMoving)
+        {
+            smCrush  = tCrush;
+            smWarble = tWarble;
+        }
+
         float* bufL = ringStorage.data();
         float* bufR = bufL + bufSize;
         const size_t lMask = mask;
@@ -636,8 +645,11 @@ public:
 
         for (int i = 0; i < numSamples; ++i)
         {
-            smCrush  += smoothCoeff * (tCrush  - smCrush);
-            smWarble += smoothCoeff * (tWarble - smWarble);
+            if (fxMoving)
+            {
+                smCrush  += smoothCoeff * (tCrush  - smCrush);
+                smWarble += smoothCoeff * (tWarble - smWarble);
+            }
 
             float xL = L[i];
             float xR = R[i];
@@ -670,7 +682,7 @@ public:
             if (doCrush)
             {
                 const float cCurve = smCrush * smCrush;
-                const float stepSamps = 1.0f + cCurve * (fs / 1950.0f);
+                const float stepSamps = 1.0f + cCurve * fsOver1950;
                 srrCounter += 1.0f;
                 if (srrCounter >= stepSamps)
                 {
@@ -719,7 +731,7 @@ private:
     float smoothCoeff = 0.001f;
     float lfoInc1L = 0.0001f, lfoInc1R = 0.0001f, lfoInc2L = 0.0005f, lfoInc2R = 0.0005f;
     float ph1L = 0.0f, ph1R = 1.4f, ph2L = 0.7f, ph2R = 2.9f;
-    float baseDelay = 380.0f;
+    float baseDelay = 380.0f, fsOver1950 = 24.6f;
     float holdL = 0.0f, holdR = 0.0f, srrCounter = 0.0f;
     float smCrush = 0.0f, smWarble = 0.0f;
     bool smInit = false, wasActive = false;
