@@ -319,7 +319,7 @@ void ShangriLab2077Processor::processSourceVoicingStage (juce::AudioBuffer<float
     sourceVoicing.processBuffer (buffer);
 }
 
-void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, double hostBpm)
+void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, double hostBpm, juce::AudioBuffer<float>* mainTapOut)
 {
     if (! roomOn)
     {
@@ -356,7 +356,7 @@ void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer
     cfg.micY    = { loadParam (pMicY[0]),    loadParam (pMicY[1]),    loadParam (pMicY[2]),    loadParam (pMicY[3]) };
     cfg.micGain = { loadParam (pMicGain[0]), loadParam (pMicGain[1]), loadParam (pMicGain[2]), loadParam (pMicGain[3]) };
 
-    acousticEngine.processCyberRoom (buffer, cfg);
+    acousticEngine.processCyberRoom (buffer, cfg, mainTapOut);
 }
 
 void ShangriLab2077Processor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode)
@@ -487,30 +487,21 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
         if (chamberActive && (dryTapBuffer.getNumChannels() < 2 || dryTapBuffer.getNumSamples() < numSamples))
             dryTapBuffer.setSize (2, numSamples, false, false, true);
 
-        float extraPreDelayMs = 0.0f;
-        const bool mainSoloOk = (mask == 0) || ((mask & 0x01u) != 0);
-        const bool mainActive = roomOn && (modeIdx == 1)
-                                && (loadParam (pMicGain[0]) > 0.005f)
-                                && mainSoloOk;
-        if (mainActive && ! phaseOk)
-        {
-            extraPreDelayMs += CyberAcousticEngine::computeMainDirectDelayMs (
-                static_cast<int> (loadParam (pRoom)),
-                loadParam (pMicX[0]),
-                loadParam (pMicY[0]));
-        }
+        (void) phaseOk;
+        (void) mask;
 
-        auto prepareChamberFeed = [&] (const juce::AudioBuffer<float>& src)
+        // En Cyber Stage con Stage ON, Glitch & Shimmer se alimenta del tap limpio de 1:CORE
+        // (post-EQ/Comp/Drive + nivel/distancia/solo de 1:CORE, sin barro de los atriles 2/3/4).
+        // En Reverb 100% Wet o con Stage OFF, se alimenta del tap post-EQ/Comp directo.
+        const bool useCoreMainTap = chamberActive && roomOn && (modeIdx == 1);
+
+        auto applyChamberWetOnlyFx = [&] ()
         {
             if (! chamberActive)
             {
                 cyberFxChamber.processBuffer (dryTapBuffer, false, 0.0f, 0.0f);
                 return;
             }
-            dryTapBuffer.copyFrom (0, 0, src, 0, 0, numSamples);
-            dryTapBuffer.copyFrom (1, 0, src, 1, 0, numSamples);
-
-            // En modo Wet Only, el envio a Glitch & Shimmer recibe Bitcrush + Warble completo
             if (fxOn && fxRoute == 2)
             {
                 juce::AudioBuffer<float> feedView (dryTapBuffer.getArrayOfWritePointers(), 2, numSamples);
@@ -522,25 +513,34 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
             }
         };
 
+        auto copyToChamberFeed = [&] (const juce::AudioBuffer<float>& src)
+        {
+            if (! chamberActive) return;
+            dryTapBuffer.copyFrom (0, 0, src, 0, 0, numSamples);
+            dryTapBuffer.copyFrom (1, 0, src, 1, 0, numSamples);
+        };
+
         if (order == 0 || order == 1) // EQ/Comp -> Stage / FX
         {
             processConsoleStage (buffer, hqMode);
             if (fxRoute == 0) processCyberFxStage (buffer, false);
             processSourceVoicingStage (buffer, roomOn);
-            prepareChamberFeed (buffer);
-            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            if (! useCoreMainTap) copyToChamberFeed (buffer);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm, useCoreMainTap ? &dryTapBuffer : nullptr);
+            applyChamberWetOnlyFx();
             if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
-            processGlitchStage (dryTapBuffer, buffer, hostBpm, extraPreDelayMs);
+            processGlitchStage (dryTapBuffer, buffer, hostBpm, 0.0f);
             if (fxRoute == 1) processCyberFxStage (buffer, false);
         }
         else if (order == 2 || order == 3) // Stage -> EQ/Comp -> FX
         {
             if (fxRoute == 0) processCyberFxStage (buffer, false);
             processSourceVoicingStage (buffer, roomOn);
-            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm, nullptr);
             if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
             processConsoleStage (buffer, hqMode);
-            prepareChamberFeed (buffer);
+            copyToChamberFeed (buffer);
+            applyChamberWetOnlyFx();
             processGlitchStage (dryTapBuffer, buffer, hostBpm, 0.0f);
             if (fxRoute == 1) processCyberFxStage (buffer, false);
         }
@@ -548,10 +548,11 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
         {
             if (fxRoute == 0) processCyberFxStage (buffer, false);
             processSourceVoicingStage (buffer, roomOn);
-            prepareChamberFeed (buffer);
-            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            if (! useCoreMainTap) copyToChamberFeed (buffer);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm, useCoreMainTap ? &dryTapBuffer : nullptr);
+            applyChamberWetOnlyFx();
             if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
-            processGlitchStage (dryTapBuffer, buffer, hostBpm, extraPreDelayMs);
+            processGlitchStage (dryTapBuffer, buffer, hostBpm, 0.0f);
             if (fxRoute == 1) processCyberFxStage (buffer, false);
             processConsoleStage (buffer, hqMode);
         }
