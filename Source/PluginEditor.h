@@ -9,7 +9,7 @@
 //==============================================================================
 // Cache compartido en RAM (1 copia para todas las instancias abiertas):
 // Salas, Mics (Alley + Subway con recorte automatico .jpg), Perillas 2x,
-// Caratulas VU Neon 2x y Fondo del Chasis 2x.
+// Caratulas VU Neon 2x, Fondo del Chasis 2x y Fondo 2x del Stage.
 //==============================================================================
 struct Shared2077Assets
 {
@@ -24,13 +24,10 @@ struct Shared2077Assets
     std::array<juce::Image, 7> sourceImgs;
 
     // 5 atriles clasicos reciclados para SURFACE (Neon Alley) con tinte frio nocturno
-    // alleyMicImgs: 0=main_mono, 1=main_xy, 2=stereo_pair
-    // alleyFarImgs: 0=far_l, 1=far_r
     std::array<juce::Image, 3> alleyMicImgs;
     std::array<juce::Image, 2> alleyFarImgs;
 
     // 4 microfonos industriales colgantes para HYPER (Underworld Subway)
-    // 0=sub_core, 1=sub_harmonizer, 2=sub_far_l, 3=sub_far_r
     std::array<juce::Image, 4> subMicImgs;
 
 private:
@@ -114,8 +111,8 @@ private:
 };
 
 //==============================================================================
-// Cyber4MicStagePad (Stage 3D con FLIP invertido en Neon Alley + Rieles Neon
-// dinamicos en Underworld Subway + banner FREEZE + pausa GPU isShowing())
+// Cyber4MicStagePad v1.1 (Neon Alley FLIP 180° + Underworld Rieles con Tags arriba
+// + Escala realista de fuentes + Guitar Stereo apoyado + pausa GPU isShowing())
 //==============================================================================
 class Cyber4MicStagePad : public juce::Component, private juce::Timer
 {
@@ -207,8 +204,6 @@ private:
     std::atomic<float>* pFarFlipped = nullptr;
     std::atomic<float>* pPairSpread = nullptr;
     std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
-
-
 
     VisualSnapshot lastSnapshot;
     bool snapshotInitialized = false;
