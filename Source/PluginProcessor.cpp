@@ -1,0 +1,653 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+ShangriLab2077Processor::ShangriLab2077Processor()
+    : AudioProcessor (BusesProperties()
+        .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "Parameters", createParameterLayout())
+{
+    pMode            = apvts.getRawParameterValue ("mode");
+    pChainOrder      = apvts.getRawParameterValue ("chainOrder");
+    pPhaseAlign      = apvts.getRawParameterValue ("phaseAlign");
+    pPhaseInvert     = apvts.getRawParameterValue ("phaseInvert");
+    pHqMode          = apvts.getRawParameterValue ("hqMode");
+
+    pCyberFxOn       = apvts.getRawParameterValue ("cyberFxOn");
+    pCyberFxRoute    = apvts.getRawParameterValue ("cyberFxRoute");
+    pBitcrushAmt     = apvts.getRawParameterValue ("bitcrushAmt");
+    pWarbleAmt       = apvts.getRawParameterValue ("warbleAmt");
+
+    pSource          = apvts.getRawParameterValue ("source");
+    pRoom            = apvts.getRawParameterValue ("room");
+    pMic2HarmMode    = apvts.getRawParameterValue ("mic2HarmMode");
+    pDriveMode       = apvts.getRawParameterValue ("driveMode");
+    pDriveAmount     = apvts.getRawParameterValue ("driveAmount");
+    pInputGain       = apvts.getRawParameterValue ("inputGain");
+
+    pRoomOn          = apvts.getRawParameterValue ("roomOn");
+    pFreezeOn        = apvts.getRawParameterValue ("freezeOn");
+    pRoomDeMud       = apvts.getRawParameterValue ("roomDeMud");
+    pMainStereo      = apvts.getRawParameterValue ("mainStereo");
+    pMic2Flipped     = apvts.getRawParameterValue ("mic2Flipped");
+    pFarFlipped      = apvts.getRawParameterValue ("farFlipped");
+    pPairSpread      = apvts.getRawParameterValue ("pairSpread");
+    pRoomAirTail     = apvts.getRawParameterValue ("roomAirTail");
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const juce::String pfx = "mic" + juce::String (static_cast<int> (i) + 1);
+        pMicX[i]    = apvts.getRawParameterValue (pfx + "X");
+        pMicY[i]    = apvts.getRawParameterValue (pfx + "Y");
+        pMicGain[i] = apvts.getRawParameterValue (pfx + "Gain");
+    }
+
+    pChamberOn       = apvts.getRawParameterValue ("chamberOn");
+    pDelaySync       = apvts.getRawParameterValue ("delaySync");
+    pChamberType     = apvts.getRawParameterValue ("chamberType");
+    pChamberMix      = apvts.getRawParameterValue ("chamberMix");
+    pChamberDecay    = apvts.getRawParameterValue ("chamberDecay");
+    pChamberPreDelay = apvts.getRawParameterValue ("chamberPreDelay");
+    pChamberWidth    = apvts.getRawParameterValue ("chamberWidth");
+
+    pEqOn            = apvts.getRawParameterValue ("eqOn");
+    pEqMode          = apvts.getRawParameterValue ("eqMode");
+    pEqHpf           = apvts.getRawParameterValue ("eqHpf");
+    pEqLpf           = apvts.getRawParameterValue ("eqLpf");
+    for (size_t b = 0; b < 6; ++b)
+        pEqBand[b] = apvts.getRawParameterValue ("eqBand" + juce::String (static_cast<int> (b) + 1));
+
+    pCompOn          = apvts.getRawParameterValue ("compOn");
+    pCompType        = apvts.getRawParameterValue ("compType");
+    pCompThresh      = apvts.getRawParameterValue ("compThresh");
+    pCompMix         = apvts.getRawParameterValue ("compMix");
+    pCompScLink      = apvts.getRawParameterValue ("compScLink");
+    pCompScFilter    = apvts.getRawParameterValue ("compScFilter");
+
+    pParCompOn       = apvts.getRawParameterValue ("parCompOn");
+    pParCompAmt      = apvts.getRawParameterValue ("parCompAmt");
+    pParCompRoute    = apvts.getRawParameterValue ("parCompRoute");
+
+    pOutputGain      = apvts.getRawParameterValue ("outputGain");
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
+
+    // Header / Routing Global
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "mode", "Mode", juce::StringArray { "Reverb (100% Wet)", "Cyber Stage" }, 1));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "chainOrder", "Routing", juce::StringArray {
+            "EQ-Comp -> Stage / FX",
+            "Comp-EQ -> Stage / FX",
+            "Stage -> EQ-Comp -> FX",
+            "Stage -> Comp-EQ -> FX",
+            "Stage / FX -> Comp-EQ"
+        }, 0));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseAlign", "Phase Safe Auto-Align", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseInvert", "Polarity Invert", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("hqMode", "Mixing 2x HQ (OFF = Tracking 0ms)", true));
+
+    // Rack Izquierdo: CYBER FX (Bitcrush + VHS Warble) + Dimension + Harmonizer Mode + Drive
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("cyberFxOn", "Cyber FX Power", false));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "cyberFxRoute", "Cyber FX Routing", juce::StringArray { "Pre-Stage", "Post-Stage", "Wet Only" }, 2));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("bitcrushAmt", "Bitcrush / SRR", 0.0f, 1.0f, 0.25f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warbleAmt",   "VHS Warble",     0.0f, 1.0f, 0.28f));
+
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "source", "Stage Source", juce::StringArray {
+            "Vocals", "Drums", "Synth / Keys", "Cyber Monitors",
+            "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub"
+        }, 0));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "room", "Dimension", juce::StringArray { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, 0));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "mic2HarmMode", "Harmonizer Mode", juce::StringArray { "+1 OCT Shimmer", "+5TH Cyber", "DETUNE (Discord)" }, 0));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "driveMode", "Cyber Drive Mode", juce::StringArray { "Wavefolder", "Industrial Fuzz", "Dark VHS Tape" }, 2));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("driveAmount", "Cyber Drive", 0.0f, 1.0f, 0.20f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("inputGain",   "Input (dB)", -18.0f, 18.0f, 0.0f));
+
+    // Centro: 3D CYBER STAGE + FREEZE + FLIP (Atril 2 -> -1 OCT | Atriles 3+4 -> REVERSE)
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("roomOn",      "Stage Power", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("freezeOn",    "Infinite Freeze", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("roomDeMud",   "Stage De-Mud", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("mainStereo",  "Core Stereo XY", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("mic2Flipped", "Stand 2 FLIP (-1 OCT)", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("farFlipped",  "Stands 3+4 FLIP (REVERSE)", false));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread",  "Harm / Wide", 0.0f, 1.5f, 1.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Air / Tail",  0.0f, 1.0f, 0.48f));
+
+    // 4 Atriles: 1:CORE, 2:HARMONIZER (FLIP=-1 OCT), 3:FAR L (FLIP=REV L), 4:FAR R (FLIP=REV R)
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1X",    "Core X",     -1.0f, 1.0f,  0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Y",    "Core Y",      0.0f, 1.0f,  0.16f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Gain", "Core Level",  0.0f, 1.5f,  1.00f));
+
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2X",    "Harmonizer X",     -1.0f, 1.0f,  0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Y",    "Harmonizer Y",      0.0f, 1.0f,  0.45f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "Harmonizer Level",  0.0f, 1.5f,  0.24f));
+
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3X",    "Far L X",     -1.0f, 1.0f, -0.56f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Y",    "Far L Y",      0.0f, 1.0f,  0.68f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Far L Level",  0.0f, 1.5f,  0.26f));
+
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4X",    "Far R X",     -1.0f, 1.0f,  0.56f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y",    "Far R Y",      0.0f, 1.0f,  0.68f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Far R Level",  0.0f, 1.5f,  0.26f));
+
+    // Rack Derecho: GLITCH DELAY & SHIMMER
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Glitch / Shimmer Power", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("delaySync", "BPM Sync", true));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "chamberType", "Glitch / Shimmer Mode", juce::StringArray {
+            "Reverse Sync Delay",
+            "Crystallizer (+1Oct/+5th)",
+            "Dark Shimmer Hall",
+            "Metallic Slap / Tunnel",
+            "Custom WAV IR"
+        }, 2));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberMix",      "Send Mix",       0.0f, 1.0f,   0.20f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberDecay",    "Feedback/Decay", 0.10f, 1.0f,  0.58f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberPreDelay", "Time / Note",    0.0f, 600.0f, 250.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("chamberWidth",    "Stereo Width",   0.0f, 1.5f,   1.10f));
+
+    // Rack Abajo Izquierda: LO-FI GRAPHIC EQ (6 Bandas Neon + HPF / LPF Resonantes)
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("eqOn", "Lo-Fi EQ Power", true));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "eqMode", "Lo-Fi EQ Flavor", juce::StringArray {
+            "Clean 2077", "Cassette", "12-Bit DAC", "Broken Radio"
+        }, 1));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "eqHpf", "HPF (Hz)", juce::NormalisableRange<float> (20.0f, 1200.0f, 1.0f, 0.35f), 20.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "eqLpf", "LPF (Hz)", juce::NormalisableRange<float> (800.0f, 20000.0f, 1.0f, 0.35f), 20000.0f));
+
+    static constexpr std::array<const char*, 6> bandNames {
+        "EQ 60 Hz (dB)", "EQ 220 Hz (dB)", "EQ 750 Hz (dB)",
+        "EQ 2 kHz (dB)", "EQ 5 kHz (dB)",  "EQ 12 kHz (dB)"
+    };
+    for (size_t b = 0; b < 6; ++b)
+    {
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (
+            "eqBand" + juce::String (static_cast<int> (b) + 1),
+            bandNames[b], -12.0f, 12.0f, 0.0f));
+    }
+
+    // Rack Abajo Centro: CYBER DYNAMICS & PARALLEL
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("compOn", "Dynamics Power", true));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "compType", "Dynamics Mode", juce::StringArray {
+            "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer"
+        }, 0));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -48.0f, 0.0f, -16.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix",    "Dynamics Mix",     0.0f, 1.0f,   0.35f));
+    p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScLink",   "SC Stereo Link", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScFilter", "SC HPF Filter",  false));
+
+    p.push_back (std::make_unique<juce::AudioParameterBool>  ("parCompOn",  "Parallel Crush ON", false));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("parCompAmt", "Parallel Blend", 0.0f, 1.0f, 0.35f));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "parCompRoute", "Parallel Route", juce::StringArray { "All Bus", "Stage Mics" }, 1));
+
+    // Master Output
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("outputGain", "Output (dB)", -18.0f, 12.0f, 0.0f));
+
+    return { p.begin(), p.end() };
+}
+
+void ShangriLab2077Processor::loadCustomIR (const juce::File& file)
+{
+    if (! file.existsAsFile()) return;
+    acousticEngine.loadCustomIR (file);
+    apvts.state.setProperty ("customIRPath", file.getFullPathName(), nullptr);
+}
+
+double ShangriLab2077Processor::queryHostBpm() const noexcept
+{
+    if (auto* ph = getPlayHead())
+    {
+        if (auto pos = ph->getPosition())
+        {
+            if (auto bpm = pos->getBpm())
+            {
+                if (*bpm >= 30.0 && *bpm <= 280.0)
+                    return *bpm;
+            }
+        }
+    }
+    return 120.0;
+}
+
+void ShangriLab2077Processor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+
+    sourceVoicing.prepare  (sampleRate);
+    cyberFxMain.prepare    (sampleRate);
+    cyberFxChamber.prepare (sampleRate);
+    consoleChain.prepare   (sampleRate, samplesPerBlock);
+    acousticEngine.prepare (sampleRate, samplesPerBlock);
+
+    // Pre-asignacion holgada para cero realocaciones en el hilo de audio
+    const int safeSamples = std::max (4096, samplesPerBlock * 2);
+    chamberScratch.setSize (2, safeSamples, false, false, true);
+    dryTapBuffer.setSize   (2, safeSamples, false, false, true);
+    sideFxScratch.setSize  (2, safeSamples, false, false, true);
+
+    smoothedInGain.reset  (sampleRate, 0.020);
+    smoothedInGain.setCurrentAndTargetValue  (CyberDspFast::fastDbToGain (loadParam (pInputGain)));
+    smoothedOutGain.reset (sampleRate, 0.020);
+    smoothedOutGain.setCurrentAndTargetValue (CyberDspFast::fastDbToGain (loadParam (pOutputGain)));
+
+    const bool hqMode = loadParam (pHqMode) >= 0.5f;
+    lastHqMode = hqMode;
+    setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
+
+    updateFiltersAndChain (true);
+}
+
+void ShangriLab2077Processor::releaseResources() {}
+
+bool ShangriLab2077Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+
+    const auto inSet = layouts.getMainInputChannelSet();
+    return inSet == juce::AudioChannelSet::stereo() || inSet == juce::AudioChannelSet::mono();
+}
+
+void ShangriLab2077Processor::updateFiltersAndChain (bool force)
+{
+    const int srcIdx = static_cast<int> (loadParam (pSource));
+    const float mic1X = loadParam (pMicX[0]);
+    const float mic1Y = loadParam (pMicY[0]);
+    const float offAxisAngle = std::atan2 (std::abs (mic1X), 0.25f + mic1Y);
+    const float offAxisNorm  = std::clamp (offAxisAngle / (juce::MathConstants<float>::pi * 0.42f), 0.0f, 1.0f);
+
+    if (force || srcIdx != lastSrcIdx || std::abs (offAxisNorm - lastOffAxis) > 0.01f)
+    {
+        sourceVoicing.configure (srcIdx, offAxisNorm);
+        lastSrcIdx  = srcIdx;
+        lastOffAxis = offAxisNorm;
+    }
+
+    const int eqMode = static_cast<int> (loadParam (pEqMode));
+    const float hpf  = loadParam (pEqHpf);
+    const float lpf  = loadParam (pEqLpf);
+    std::array<float, 6> bands {};
+    bool eqChanged = force || (eqMode != lastEqMode)
+                   || (std::abs (hpf - lastHpf) > 0.25f)
+                   || (std::abs (lpf - lastLpf) > 1.0f);
+
+    for (size_t b = 0; b < 6; ++b)
+    {
+        bands[b] = loadParam (pEqBand[b]);
+        if (std::abs (bands[b] - lastEqBands[b]) > 0.01f)
+            eqChanged = true;
+    }
+
+    if (eqChanged)
+    {
+        consoleChain.updateEq (eqMode, hpf, lpf, bands);
+        lastEqMode  = eqMode;
+        lastHpf     = hpf;
+        lastLpf     = lpf;
+        lastEqBands = bands;
+    }
+
+    const int compType  = static_cast<int> (loadParam (pCompType));
+    const float thresh  = loadParam (pCompThresh);
+    const bool scLink   = loadParam (pCompScLink) >= 0.5f;
+    const bool scFilter = loadParam (pCompScFilter) >= 0.5f;
+
+    if (force || compType != lastCompType || std::abs (thresh - lastThresh) > 0.02f
+        || scLink != lastScLink || scFilter != lastScFilter)
+    {
+        consoleChain.configureDynamics (compType, thresh, scFilter, scLink);
+        lastCompType = compType; lastThresh = thresh;
+        lastScLink = scLink; lastScFilter = scFilter;
+    }
+}
+
+void ShangriLab2077Processor::processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn)
+{
+    if (! roomOn) return;
+    sourceVoicing.processBuffer (buffer);
+}
+
+void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, double hostBpm)
+{
+    if (! roomOn)
+    {
+        acousticEngine.notifyRoomBypassed();
+        if (modeIdx == 0)
+            buffer.clear();
+        return;
+    }
+
+    const bool parOn   = loadParam (pParCompOn) >= 0.5f;
+    const int parRoute = static_cast<int> (loadParam (pParCompRoute));
+
+    CyberRoomConfig cfg;
+    cfg.modeIdx           = modeIdx;
+    cfg.sourceIdx         = static_cast<int> (loadParam (pSource));
+    cfg.roomIdx           = static_cast<int> (loadParam (pRoom));
+    cfg.freezeOn          = loadParam (pFreezeOn) >= 0.5f;
+    cfg.phaseSafe         = loadParam (pPhaseAlign) >= 0.5f;
+    cfg.phaseInvert       = loadParam (pPhaseInvert) >= 0.5f;
+    cfg.mainStereo        = loadParam (pMainStereo) >= 0.5f;
+    cfg.deMudOn           = loadParam (pRoomDeMud) >= 0.5f;
+    cfg.mic2HarmMode      = static_cast<int> (loadParam (pMic2HarmMode));
+    cfg.mic2Flipped       = loadParam (pMic2Flipped) >= 0.5f;
+    cfg.farFlipped        = loadParam (pFarFlipped) >= 0.5f;
+    cfg.soloMask          = soloMask.load (std::memory_order_relaxed);
+    cfg.pairSpread        = loadParam (pPairSpread);
+    cfg.roomAirTail       = loadParam (pRoomAirTail);
+    cfg.roomParallelCrush = parOn && (parRoute == 1);
+    cfg.roomParallelAmt   = loadParam (pParCompAmt);
+    cfg.hostBpm           = hostBpm;
+    cfg.delaySync         = loadParam (pDelaySync) >= 0.5f;
+
+    cfg.micX    = { loadParam (pMicX[0]),    loadParam (pMicX[1]),    loadParam (pMicX[2]),    loadParam (pMicX[3]) };
+    cfg.micY    = { loadParam (pMicY[0]),    loadParam (pMicY[1]),    loadParam (pMicY[2]),    loadParam (pMicY[3]) };
+    cfg.micGain = { loadParam (pMicGain[0]), loadParam (pMicGain[1]), loadParam (pMicGain[2]), loadParam (pMicGain[3]) };
+
+    acousticEngine.processCyberRoom (buffer, cfg);
+}
+
+void ShangriLab2077Processor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode)
+{
+    const int order    = static_cast<int> (loadParam (pChainOrder));
+    const bool parOn   = loadParam (pParCompOn) >= 0.5f;
+    const int parRoute = static_cast<int> (loadParam (pParCompRoute));
+
+    CyberConsoleChain::ChainSettings s;
+    s.hqOversampling = hqMode;
+    s.routingOrder   = (order == 1 || order == 3 || order == 4) ? 1 : 0;
+    s.eqOn           = loadParam (pEqOn) >= 0.5f;
+    s.compOn         = loadParam (pCompOn) >= 0.5f;
+    s.compMix        = loadParam (pCompMix);
+    s.parallelOn     = parOn && (parRoute == 0);
+    s.parallelAmount = loadParam (pParCompAmt);
+    s.driveMode      = static_cast<int> (loadParam (pDriveMode));
+    s.driveAmount    = loadParam (pDriveAmount);
+
+    consoleChain.processBlock (buffer, s);
+}
+
+void ShangriLab2077Processor::processCyberFxStage (juce::AudioBuffer<float>& buffer, bool sideOnly)
+{
+    const bool enabled = loadParam (pCyberFxOn) >= 0.5f;
+    const float crush  = loadParam (pBitcrushAmt);
+    const float warble = loadParam (pWarbleAmt);
+
+    if (! sideOnly)
+    {
+        cyberFxMain.processBuffer (buffer, enabled, crush, warble);
+        return;
+    }
+
+    if (! enabled || (crush <= 0.002f && warble <= 0.002f) || buffer.getNumChannels() < 2)
+    {
+        cyberFxMain.processBuffer (buffer, false, 0.0f, 0.0f);
+        return;
+    }
+
+    // Modo Wet Only en Cyber Stage: mantiene el centro mono (Mid/Core) 100% limpio
+    // y tritura/warblea el canal estereo ambiental (Side)!
+    const int n = buffer.getNumSamples();
+    if (sideFxScratch.getNumSamples() < n)
+        sideFxScratch.setSize (2, n, false, false, true);
+
+    auto* L  = buffer.getWritePointer (0);
+    auto* R  = buffer.getWritePointer (1);
+    auto* sL = sideFxScratch.getWritePointer (0);
+    auto* sR = sideFxScratch.getWritePointer (1);
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float side = 0.5f * (L[i] - R[i]);
+        sL[i] =  side;
+        sR[i] = -side;
+    }
+
+    juce::AudioBuffer<float> view (sideFxScratch.getArrayOfWritePointers(), 2, n);
+    cyberFxMain.processBuffer (view, true, crush, warble);
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float mid = 0.5f * (L[i] + R[i]);
+        L[i] = mid + sL[i];
+        R[i] = mid + sR[i];
+    }
+}
+
+void ShangriLab2077Processor::processGlitchStage (const juce::AudioBuffer<float>& feedBuffer,
+                                                  juce::AudioBuffer<float>& outputBuffer,
+                                                  double hostBpm,
+                                                  float extraPreDelayMs)
+{
+    const bool enabled  = loadParam (pChamberOn) >= 0.5f;
+    const bool syncOn   = loadParam (pDelaySync) >= 0.5f;
+    const int chType    = static_cast<int> (loadParam (pChamberType));
+    const float chMix   = loadParam (pChamberMix);
+    const float chDec   = loadParam (pChamberDecay);
+    const float chPre   = loadParam (pChamberPreDelay);
+    const float chWid   = loadParam (pChamberWidth);
+    const bool freezeOn = loadParam (pFreezeOn) >= 0.5f;
+
+    acousticEngine.processGlitchChamber (feedBuffer, outputBuffer, chamberScratch,
+                                         enabled, chType, chMix, chDec, chPre, chWid,
+                                         syncOn, hostBpm, extraPreDelayMs, freezeOn);
+}
+
+void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0) return;
+
+    if (getTotalNumInputChannels() == 1 && buffer.getNumChannels() >= 2)
+        buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
+
+    const float targetInGain = CyberDspFast::fastDbToGain (loadParam (pInputGain));
+    smoothedInGain.setTargetValue (targetInGain);
+    if (smoothedInGain.isSmoothing() || std::abs (targetInGain - 1.0f) > 1.0e-5f)
+        smoothedInGain.applyGain (buffer, numSamples);
+
+    const bool hqMode = loadParam (pHqMode) >= 0.5f;
+    if (hqMode != lastHqMode)
+    {
+        lastHqMode = hqMode;
+        setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
+    }
+
+    updateFiltersAndChain (false);
+
+    if (buffer.getNumChannels() >= 2)
+    {
+        const double hostBpm    = queryHostBpm();
+        const int modeIdx       = static_cast<int> (loadParam (pMode));
+        const int order         = static_cast<int> (loadParam (pChainOrder));
+        const bool roomOn       = loadParam (pRoomOn) >= 0.5f;
+        const bool phaseOk      = loadParam (pPhaseAlign) >= 0.5f;
+        const bool fxOn         = loadParam (pCyberFxOn) >= 0.5f;
+        const int  fxRoute      = static_cast<int> (loadParam (pCyberFxRoute)); // 0: Pre, 1: Post, 2: Wet Only
+        const float fxCrush     = loadParam (pBitcrushAmt);
+        const float fxWarble    = loadParam (pWarbleAmt);
+        const std::uint8_t mask = soloMask.load (std::memory_order_relaxed);
+        const bool chamberActive = (loadParam (pChamberOn) >= 0.5f)
+                                   && (loadParam (pChamberMix) > 0.001f);
+
+        if (chamberActive && (dryTapBuffer.getNumChannels() < 2 || dryTapBuffer.getNumSamples() < numSamples))
+            dryTapBuffer.setSize (2, numSamples, false, false, true);
+
+        float extraPreDelayMs = 0.0f;
+        const bool mainSoloOk = (mask == 0) || ((mask & 0x01u) != 0);
+        const bool mainActive = roomOn && (modeIdx == 1)
+                                && (loadParam (pMicGain[0]) > 0.005f)
+                                && mainSoloOk;
+        if (mainActive && ! phaseOk)
+        {
+            extraPreDelayMs += CyberAcousticEngine::computeMainDirectDelayMs (
+                static_cast<int> (loadParam (pRoom)),
+                loadParam (pMicX[0]),
+                loadParam (pMicY[0]));
+        }
+
+        auto prepareChamberFeed = [&] (const juce::AudioBuffer<float>& src)
+        {
+            if (! chamberActive) return;
+            dryTapBuffer.copyFrom (0, 0, src, 0, 0, numSamples);
+            dryTapBuffer.copyFrom (1, 0, src, 1, 0, numSamples);
+
+            // En modo Wet Only, el envio a Glitch Delay / Shimmer recibe Bitcrush + Warble completo
+            if (fxOn && fxRoute == 2)
+            {
+                juce::AudioBuffer<float> feedView (dryTapBuffer.getArrayOfWritePointers(), 2, numSamples);
+                cyberFxChamber.processBuffer (feedView, true, fxCrush, fxWarble);
+            }
+            else
+            {
+                cyberFxChamber.processBuffer (dryTapBuffer, false, 0.0f, 0.0f);
+            }
+        };
+
+        if (order == 0 || order == 1) // EQ/Comp -> Stage / FX
+        {
+            processConsoleStage (buffer, hqMode);
+            if (fxRoute == 0) processCyberFxStage (buffer, false);
+            processSourceVoicingStage (buffer, roomOn);
+            prepareChamberFeed (buffer);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
+            processGlitchStage (dryTapBuffer, buffer, hostBpm, extraPreDelayMs);
+            if (fxRoute == 1) processCyberFxStage (buffer, false);
+        }
+        else if (order == 2 || order == 3) // Stage -> EQ/Comp -> FX
+        {
+            if (fxRoute == 0) processCyberFxStage (buffer, false);
+            processSourceVoicingStage (buffer, roomOn);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
+            processConsoleStage (buffer, hqMode);
+            prepareChamberFeed (buffer);
+            processGlitchStage (dryTapBuffer, buffer, hostBpm, 0.0f);
+            if (fxRoute == 1) processCyberFxStage (buffer, false);
+        }
+        else // 4: Stage / FX -> Comp-EQ
+        {
+            if (fxRoute == 0) processCyberFxStage (buffer, false);
+            processSourceVoicingStage (buffer, roomOn);
+            prepareChamberFeed (buffer);
+            processRoomStage (buffer, modeIdx, roomOn, hostBpm);
+            if (fxRoute == 2) processCyberFxStage (buffer, modeIdx == 1);
+            processGlitchStage (dryTapBuffer, buffer, hostBpm, extraPreDelayMs);
+            if (fxRoute == 1) processCyberFxStage (buffer, false);
+            processConsoleStage (buffer, hqMode);
+        }
+    }
+
+    const float targetOutGain = CyberDspFast::fastDbToGain (loadParam (pOutputGain));
+    smoothedOutGain.setTargetValue (targetOutGain);
+    if (smoothedOutGain.isSmoothing() || std::abs (targetOutGain - 1.0f) > 1.0e-5f)
+        smoothedOutGain.applyGain (buffer, numSamples);
+
+    // Master Soft-Ceiling (-0.3 dBFS) + medicion RMS fusionados en 1 sola pasada
+    constexpr float softThresh  = 0.89125f;
+    constexpr float softCeiling = 0.96605f;
+    constexpr float softHead    = softCeiling - softThresh;
+    constexpr float invSoftHead = 1.0f / softHead;
+
+    const int numCh = std::min (2, buffer.getNumChannels());
+    float sumSqL = 0.0f, sumSqR = 0.0f;
+
+    if (numCh == 2)
+    {
+        auto* dataL = buffer.getWritePointer (0);
+        auto* dataR = buffer.getWritePointer (1);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float xL = dataL[i];
+            const float axL = std::abs (xL);
+            if (axL > softThresh)
+            {
+                const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axL - softThresh) * invSoftHead);
+                xL = (xL >= 0.0f) ? sh : -sh;
+                dataL[i] = xL;
+            }
+            sumSqL += xL * xL;
+
+            float xR = dataR[i];
+            const float axR = std::abs (xR);
+            if (axR > softThresh)
+            {
+                const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axR - softThresh) * invSoftHead);
+                xR = (xR >= 0.0f) ? sh : -sh;
+                dataR[i] = xR;
+            }
+            sumSqR += xR * xR;
+        }
+    }
+    else if (numCh == 1)
+    {
+        auto* dataL = buffer.getWritePointer (0);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float xL = dataL[i];
+            const float axL = std::abs (xL);
+            if (axL > softThresh)
+            {
+                const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axL - softThresh) * invSoftHead);
+                xL = (xL >= 0.0f) ? sh : -sh;
+                dataL[i] = xL;
+            }
+            sumSqL += xL * xL;
+        }
+    }
+
+    const float invN = 1.0f / static_cast<float> (numSamples);
+    const float rms = 0.5f * (std::sqrt (sumSqL * invN) + std::sqrt (sumSqR * invN));
+    outputVuDb.store (CyberDspFast::fastGainToDb (rms + 1e-6f), std::memory_order_relaxed);
+}
+
+juce::AudioProcessorEditor* ShangriLab2077Processor::createEditor()
+{
+    return new ShangriLab2077Editor (*this);
+}
+
+void ShangriLab2077Processor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    std::unique_ptr<juce::XmlElement> xml (state.createXml());
+    copyXmlToBinary (*xml, destData);
+}
+
+void ShangriLab2077Processor::setStateInformation (const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
+    if (xmlState && xmlState->hasTagName (apvts.state.getType()))
+    {
+        apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
+
+        const juce::String irPath = apvts.state.getProperty ("customIRPath").toString();
+        if (irPath.isNotEmpty())
+        {
+            const juce::File irFile (irPath);
+            if (irFile.existsAsFile())
+                acousticEngine.loadCustomIR (irFile);
+        }
+
+        updateFiltersAndChain (true);
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new ShangriLab2077Processor();
+}
