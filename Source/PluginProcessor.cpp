@@ -502,7 +502,11 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
         auto prepareChamberFeed = [&] (const juce::AudioBuffer<float>& src)
         {
-            if (! chamberActive) return;
+            if (! chamberActive)
+            {
+                cyberFxChamber.processBuffer (dryTapBuffer, false, 0.0f, 0.0f);
+                return;
+            }
             dryTapBuffer.copyFrom (0, 0, src, 0, 0, numSamples);
             dryTapBuffer.copyFrom (1, 0, src, 1, 0, numSamples);
 
