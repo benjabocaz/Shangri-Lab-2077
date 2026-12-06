@@ -18,6 +18,7 @@ struct Shared2077Assets
     const juce::Image& getOrCreateKnobCapCache (int diameterPx);
     const juce::Image& getOrCreateVuFaceplate (int width, int height, bool showGR);
     const juce::Image& getOrCreateEditorBg (int width, int height, bool stageExpanded);
+    const juce::Image& getOrCreateStageRoomBg (int roomIdx, int width, int height);
 
     juce::Image neonAlleyImg, underworldImg;
     std::array<juce::Image, 7> sourceImgs;
@@ -42,6 +43,9 @@ private:
     juce::Image bgNormal, bgExpanded;
     int bgNormW = 0, bgNormH = 0;
     int bgExpW  = 0, bgExpH  = 0;
+
+    std::array<juce::Image, 2> stageRoomCache;
+    std::array<int, 2> stageRoomW { 0, 0 }, stageRoomH { 0, 0 };
 };
 
 //==============================================================================
@@ -204,9 +208,7 @@ private:
     std::atomic<float>* pPairSpread = nullptr;
     std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
 
-    juce::Image cachedRoomBg;
-    int cachedRoomIdx = -1;
-    int cachedBgW = 0, cachedBgH = 0;
+
 
     VisualSnapshot lastSnapshot;
     bool snapshotInitialized = false;
