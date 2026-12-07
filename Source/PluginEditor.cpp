@@ -665,14 +665,16 @@ const juce::Image& Shared2077Assets::getOrCreateEditorBg (int width, int height,
 
 const juce::Image& Shared2077Assets::getOrCreateStageRoomBg (int roomIdx, int width, int height)
 {
-    const size_t idx = static_cast<size_t> (std::clamp (roomIdx, 0, 1));
+    const int r = std::clamp (roomIdx, 0, 1);
     const int w = std::max (1, width);
     const int h = std::max (1, height);
+    const size_t sizeSlot = (w > 900) ? 1u : 0u;
+    const size_t idx = static_cast<size_t> (r) * 2u + sizeSlot;
 
     if (stageRoomCache[idx].isValid() && stageRoomW[idx] == w && stageRoomH[idx] == h)
         return stageRoomCache[idx];
 
-    const juce::Image& activeRoom = (idx != 0)
+    const juce::Image& activeRoom = (r != 0)
         ? (underworldImg.isValid() ? underworldImg : neonAlleyImg)
         : (neonAlleyImg.isValid()  ? neonAlleyImg  : underworldImg);
 
