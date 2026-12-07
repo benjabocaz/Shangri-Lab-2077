@@ -41,8 +41,8 @@ private:
     int bgNormW = 0, bgNormH = 0;
     int bgExpW  = 0, bgExpH  = 0;
 
-    std::array<juce::Image, 2> stageRoomCache;
-    std::array<int, 2> stageRoomW { 0, 0 }, stageRoomH { 0, 0 };
+    std::array<juce::Image, 4> stageRoomCache;
+    std::array<int, 4> stageRoomW { 0, 0, 0, 0 }, stageRoomH { 0, 0, 0, 0 };
 };
 
 //==============================================================================
