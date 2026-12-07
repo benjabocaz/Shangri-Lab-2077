@@ -254,6 +254,7 @@ private:
     juce::TooltipWindow tooltipWindow { this, 550 };
 
     std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pSource = nullptr;
     std::atomic<float>* pMic2Flipped = nullptr;
     std::atomic<float>* pFarFlipped = nullptr;
     std::atomic<float>* pDelaySync = nullptr;
