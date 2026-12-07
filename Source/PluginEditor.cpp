@@ -1627,6 +1627,7 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setSize (1260, 790);
 
     pMode        = audioProcessor.apvts.getRawParameterValue ("mode");
+    pSource      = audioProcessor.apvts.getRawParameterValue ("source");
     pMic2Flipped = audioProcessor.apvts.getRawParameterValue ("mic2Flipped");
     pFarFlipped  = audioProcessor.apvts.getRawParameterValue ("farFlipped");
     pDelaySync   = audioProcessor.apvts.getRawParameterValue ("delaySync");
@@ -2239,7 +2240,7 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
         default: break;
     }
 
-    const int finalSrc = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("source")->load());
+    const int finalSrc = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
     sourceBox.setSelectedItemIndex (finalSrc, juce::dontSendNotification);
     updateFlipButtonsUI();
     updateDelayTimeFormatting();
