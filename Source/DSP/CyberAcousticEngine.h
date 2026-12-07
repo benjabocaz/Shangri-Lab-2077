@@ -1436,7 +1436,6 @@ public:
         // Capa 2: 3 etapas All-Pass complementarias L vs R para decorrelacion Anti-Comb-Filtering
         farLDecor1.prepare (sr,  310.0f); farLDecor2.prepare (sr,  890.0f); farLDecor3.prepare (sr, 2350.0f);
         farRDecor1.prepare (sr,  460.0f); farRDecor2.prepare (sr, 1270.0f); farRDecor3.prepare (sr, 3420.0f);
-        ensSpreadL.prepare (sr,  380.0f); ensSpreadR.prepare (sr, 1120.0f);
 
         mainProxShelf.prepare (sr);
         farPhaseHpf.prepare (sr); farPhaseHpf.setHighPass (145.0f, 0.7071f);
@@ -1528,7 +1527,7 @@ public:
         static constexpr std::array<float, 8> subwayDelays  { 37.9f, 47.3f, 59.1f, 71.7f, 84.9f, 99.7f, 115.3f, 134.1f };
 
         const float targetLowDb  = underworld ?  2.8f : -0.6f;
-        const float targetMidDb  = underworld ?  1.2f :  1.6f;
+        const float targetMidDb  = underworld ?  0.8f :  0.5f;
         const float targetHighDb = underworld ? -1.4f :  2.2f;
         const float lowFreq  = underworld ? 105.0f  : 140.0f;
         const float midFreq  = underworld ? 820.0f  : 2350.0f;
@@ -1692,15 +1691,16 @@ public:
         const float mainCloseAmbFloor = underworld ? 0.14f : 0.08f;
         constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
-        const bool stand0Active = (targetGain[0] > 0.0005f || smGain[0] > 0.0005f);
-        const bool stand1Active = (targetGain[1] > 0.0005f || smGain[1] > 0.0005f);
-        const bool stand2Active = (targetGain[2] > 0.0005f || smGain[2] > 0.0005f);
-        const bool stand3Active = (targetGain[3] > 0.0005f || smGain[3] > 0.0005f);
-        const bool farRevActive = cfg.farFlipped && (stand2Active || stand3Active);
-        const bool anyRoomFar   = (! cfg.farFlipped) && (stand2Active || stand3Active);
-        const bool anyAmbActive = stand1Active || stand2Active || stand3Active || cfg.freezeOn;
-        const bool needRoomFdn  = anyRoomFar || cfg.freezeOn || stand1Active
-                               || (stand0Active && (targetMicY[0] > 0.04f || mainCloseAmbFloor > 0.01f));
+        const bool stand0Active  = (targetGain[0] > 0.0005f || smGain[0] > 0.0005f);
+        const bool stand1Active  = (targetGain[1] > 0.0005f || smGain[1] > 0.0005f);
+        const bool stand2Active  = (targetGain[2] > 0.0005f || smGain[2] > 0.0005f);
+        const bool stand3Active  = (targetGain[3] > 0.0005f || smGain[3] > 0.0005f);
+        const bool subFlipActive = stand1Active && cfg.mic2Flipped;
+        const bool farRevActive  = cfg.farFlipped && (stand2Active || stand3Active);
+        const bool anyRoomFar    = (! cfg.farFlipped) && (stand2Active || stand3Active);
+        const bool anyAmbActive  = (stand1Active && ! cfg.mic2Flipped) || stand2Active || stand3Active || cfg.freezeOn;
+        const bool needRoomFdn   = anyRoomFar || cfg.freezeOn || (stand1Active && ! cfg.mic2Flipped)
+                                || (stand0Active && (targetMicY[0] > 0.04f || mainCloseAmbFloor > 0.01f));
 
         if (farRevActive)
         {
@@ -1800,6 +1800,7 @@ public:
         constexpr int kChunk = 64;
         alignas(16) float mainBufL[kChunk], mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk],  ambBufR[kChunk];
+        alignas(16) float subBufL[kChunk],  subBufR[kChunk];
         alignas(16) float dryRefBuf[kChunk], normBuf[kChunk];
 
         for (int offset = 0; offset < numSamples; offset += kChunk)
@@ -1840,14 +1841,9 @@ public:
                 normBuf[k]   = smSumNorm * outGainSign;
 
                 float srcL = dryL, srcR = dryR;
-                if (srcMode == 0 || srcMode == 4 || srcMode == 6)
+                if ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6)
                 {
                     srcL = srcR = 0.5f * (dryL + dryR);
-                }
-                else if (srcMode == 2)
-                {
-                    srcL = 0.74f * dryL + 0.26f * ensSpreadL.processSample (dryR);
-                    srcR = 0.74f * dryR + 0.26f * ensSpreadR.processSample (dryL);
                 }
 
                 erBufL[erWritePos] = srcL;
@@ -1901,6 +1897,7 @@ public:
 
                 float mL = 0.0f, mR = 0.0f;
                 float aL = 0.0f, aR = 0.0f;
+                float sSubL = 0.0f, sSubR = 0.0f;
 
                 // ATRIL 1: CORE (Ancla principal con graves solidos en mono)
                 if (stand0Active)
@@ -1971,9 +1968,9 @@ public:
                         hL = monoSub + hiMid + hiSide;
                         hR = monoSub + hiMid - hiSide;
 
-                        // En -1 OCT mantenemos el sub firme al centro sin panearlo extremo
-                        aL += hL * g;
-                        aR += hR * g;
+                        // En -1 OCT sale por su bus paralelo limpio (inmune a DE-MUD 175 Hz y roomSubHpf)
+                        sSubL = hL * g;
+                        sSubR = hR * g;
                     }
                     else if (stand2Mode == 0)
                     {
@@ -2109,6 +2106,8 @@ public:
                 mainBufR[k] = mR;
                 ambBufL[k]  = aL;
                 ambBufR[k]  = aR;
+                subBufL[k]  = sSubL;
+                subBufR[k]  = sSubR;
 
                 erWritePos = (erWritePos + 1) & erMask;
                 if (farRevActive) farReverse.advanceWrite();
@@ -2154,8 +2153,8 @@ public:
                         const float sc = normBuf[k];
                         mainTapL[offset + k] = mainBufL[k] * sc;
                         mainTapR[offset + k] = mainBufR[k] * sc;
-                        left[offset + k]     = (mainBufL[k] + ambBufL[k]) * sc;
-                        right[offset + k]    = (mainBufR[k] + ambBufR[k]) * sc;
+                        left[offset + k]     = (mainBufL[k] + ambBufL[k] + subBufL[k]) * sc;
+                        right[offset + k]    = (mainBufR[k] + ambBufR[k] + subBufR[k]) * sc;
                     }
                 }
                 else
@@ -2163,14 +2162,37 @@ public:
                     for (int k = 0; k < chunk; ++k)
                     {
                         const float sc = normBuf[k];
-                        left[offset + k]  = (mainBufL[k] + ambBufL[k]) * sc;
-                        right[offset + k] = (mainBufR[k] + ambBufR[k]) * sc;
+                        left[offset + k]  = (mainBufL[k] + ambBufL[k] + subBufL[k]) * sc;
+                        right[offset + k] = (mainBufR[k] + ambBufR[k] + subBufR[k]) * sc;
                     }
                 }
             }
             else
             {
-                if (captureMainTap)
+                if (subFlipActive)
+                {
+                    if (captureMainTap)
+                    {
+                        for (int k = 0; k < chunk; ++k)
+                        {
+                            const float sc = normBuf[k];
+                            mainTapL[offset + k] = mainBufL[k] * sc;
+                            mainTapR[offset + k] = mainBufR[k] * sc;
+                            left[offset + k]     = (mainBufL[k] + subBufL[k]) * sc;
+                            right[offset + k]    = (mainBufR[k] + subBufR[k]) * sc;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < chunk; ++k)
+                        {
+                            const float sc = normBuf[k];
+                            left[offset + k]  = (mainBufL[k] + subBufL[k]) * sc;
+                            right[offset + k] = (mainBufR[k] + subBufR[k]) * sc;
+                        }
+                    }
+                }
+                else if (captureMainTap)
                 {
                     for (int k = 0; k < chunk; ++k)
                     {
@@ -2217,7 +2239,6 @@ private:
         smSumNorm = 1.0f;
         farLDecor1.reset(); farLDecor2.reset(); farLDecor3.reset();
         farRDecor1.reset(); farRDecor2.reset(); farRDecor3.reset();
-        ensSpreadL.reset(); ensSpreadR.reset();
         roomAmbComp.reset();
         roomWetCleaner.reset();
         mainProxShelf.reset(); farPhaseHpf.reset(); farDirHpf.reset();
@@ -2300,7 +2321,6 @@ private:
 
     CyberAllPass1 farLDecor1, farLDecor2, farLDecor3;
     CyberAllPass1 farRDecor1, farRDecor2, farRDecor3;
-    CyberAllPass1 ensSpreadL, ensSpreadR;
     CyberStereoDiffuserN<4> roomDiffuser;
     CyberHadamardFDN roomFdn;
     DualTapPitchShifter harmShifter, farMicroShift;
