@@ -2096,7 +2096,7 @@ public:
                 }
 
                 // Si FREEZE esta activo y no hay atriles secundarios subidos, mantiene el pad congelado audible
-                if (doFreeze && ! anyRoomFar && ! stand1Active)
+                if (doFreeze && ! anyRoomFar && ! (stand1Active && ! cfg.mic2Flipped))
                 {
                     aL += fdnL * 0.65f;
                     aR += fdnR * 0.65f;
