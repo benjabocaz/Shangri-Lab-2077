@@ -353,6 +353,7 @@ public:
         ic2eq = { 0.0f, 0.0f };
     }
 
+    bool isActive() const noexcept { return active; }
     void setBypass() { active = false; }
 
     void setHighPass (float freq, float q = 0.7071f)
@@ -923,14 +924,14 @@ public:
         else
             radioFocus.setBypass();
 
-        // 6 bandas graficas (bajos y agudos como shelves suaves, 4 medios como bells)
+        // Bandas 1..5 (60 Hz .. 5 kHz) corren a 1x; Banda 6 (12 kHz) corre en 2x HQ sin cramping de Nyquist
         const float qMid = (currentMode == 0) ? 1.35f : ((currentMode == 3) ? 1.70f : 1.15f);
         bands[0].setLowShelf  (BandFreqs[0], bandDb[0], 0.72f);
         bands[1].setBell      (BandFreqs[1], bandDb[1], qMid);
         bands[2].setBell      (BandFreqs[2], bandDb[2], qMid);
         bands[3].setBell      (BandFreqs[3], bandDb[3], qMid);
         bands[4].setBell      (BandFreqs[4], bandDb[4], qMid);
-        bands[5].setHighShelf (BandFreqs[5], (currentMode == 1 ? bandDb[5] * 0.85f : bandDb[5]), 0.70f);
+        bands[5].setBypass();
 
         // Calcula intensidad del color Lo-Fi "under the hood" segun los faders empujados
         float boostEnergy = 0.0f;
@@ -956,8 +957,8 @@ public:
         hpf.processStereoBlock        (L, R, numSamples);
         lpf.processStereoBlock        (L, R, numSamples);
         radioFocus.processStereoBlock (L, R, numSamples);
-        for (auto& b : bands)
-            b.processStereoBlock (L, R, numSamples);
+        for (size_t i = 0; i < 5; ++i)
+            bands[i].processStereoBlock (L, R, numSamples);
     }
 
 private:
@@ -966,6 +967,45 @@ private:
     float lofiDrive = 0.0f;
     TptSvfStereo hpf, lpf, radioFocus;
     std::array<TptSvfStereo, NumBands> bands;
+};
+
+// Banda aguda de 12 kHz del Lo-Fi Graphic EQ corriendo dentro del bloque 2x HQ
+// Elimina el cramping de Nyquist en 44.1/48 kHz sin agregar latencia adicional
+class LoFiEqHighStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 88200.0;
+        highShelf.prepare (sr);
+        reset();
+    }
+
+    void reset()
+    {
+        highShelf.reset();
+    }
+
+    void updateParameters (int eqMode, float highDb)
+    {
+        const int mode = std::clamp (eqMode, 0, 3);
+        const float effDb = (mode == 1) ? (highDb * 0.85f) : highDb;
+        highShelf.setHighShelf (12000.0f, effDb, 0.70f);
+        anyActive = highShelf.isActive();
+    }
+
+    bool isActive() const noexcept { return anyActive; }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        if (! anyActive) return;
+        highShelf.processStereoBlock (L, R, numSamples);
+    }
+
+private:
+    double sr = 88200.0;
+    bool anyActive = false;
+    TptSvfStereo highShelf;
 };
 
 // Etapa no-lineal Lo-Fi del EQ Grafico (corre a 2x HQ para 0 aliasing!)
@@ -1107,8 +1147,9 @@ public:
         agcRmsCoeff  = 1.0f - std::exp (-1.0f / (0.180f * fs));
         agcSmCoeff   = 1.0f - std::exp (-1.0f / (0.220f * fs));
 
-        vcaAtk  = std::exp (-1.0f / (0.0030f * fs));
-        vcaRel  = std::exp (-1.0f / (0.0650f * fs));
+        vcaAtk     = std::exp (-1.0f / (0.0030f * fs));
+        vcaRel     = std::exp (-1.0f / (0.0550f * fs));
+        vcaRelSlow = std::exp (-1.0f / (0.2600f * fs));
         gateAtk = 1.0f - std::exp (-1.0f / (0.0012f * fs));
         gateRel = 1.0f - std::exp (-1.0f / (0.0680f * fs));
         gateHoldSamples = std::max (64, static_cast<int> (0.018f * fs));
@@ -1129,6 +1170,7 @@ public:
         }
         preRmsSq = postRmsSq = autoTrimDb = 0.0f;
         vcaEnv.fill (0.0f);
+        vcaSlowEnv.fill (0.0f);
         vcaPreRmsSq = vcaPostRmsSq = vcaAutoTrimDb = 0.0f;
         gateEnv.fill (0.0f);
         gateGain.fill (1.0f);
@@ -1334,13 +1376,17 @@ private:
         const bool doLink  = stereoLinked;
         float maxGr = frameMaxGr;
 
+        // Auto-Release dual tipo SSL G-Bus: rapido en transientes (55 ms) + sostenido musical (260 ms)
         auto calcGr = [&] (int ch, float level) noexcept -> float
         {
             const auto c = static_cast<size_t> (ch & 1);
-            const float coeff = (level > vcaEnv[c]) ? vcaAtk : vcaRel;
-            vcaEnv[c] = coeff * vcaEnv[c] + (1.0f - coeff) * level;
+            const float cF = (level > vcaEnv[c])     ? vcaAtk : vcaRel;
+            const float cS = (level > vcaSlowEnv[c]) ? vcaAtk : vcaRelSlow;
+            vcaEnv[c]     = cF * vcaEnv[c]     + (1.0f - cF) * level;
+            vcaSlowEnv[c] = cS * vcaSlowEnv[c] + (1.0f - cS) * level;
 
-            const float db = CyberDspFast::fastGainToDb (vcaEnv[c] + 1.0e-6f);
+            const float effEnv = std::max (vcaEnv[c], vcaSlowEnv[c] * 0.85f);
+            const float db = CyberDspFast::fastGainToDb (effEnv + 1.0e-6f);
             const float diff = db - threshDb;
             float over = 0.0f;
             if (2.0f * diff >= -kneeDb)
@@ -1364,7 +1410,8 @@ private:
             if (doLink)
             {
                 grL = grR = calcGr (0, std::max (std::abs (detL), std::abs (detR)));
-                vcaEnv[1] = vcaEnv[0];
+                vcaEnv[1]     = vcaEnv[0];
+                vcaSlowEnv[1] = vcaSlowEnv[0];
             }
             else
             {
@@ -1490,8 +1537,9 @@ private:
     float bandRmsCoeff = 0.001f, agcRmsCoeff = 0.0002f, agcSmCoeff = 0.0001f;
     float preRmsSq = 0.0f, postRmsSq = 0.0f, autoTrimDb = 0.0f;
 
-    float vcaAtk = 0.98f, vcaRel = 0.999f;
-    std::array<float, 2> vcaEnv { 0.0f, 0.0f };
+    float vcaAtk = 0.98f, vcaRel = 0.999f, vcaRelSlow = 0.9996f;
+    std::array<float, 2> vcaEnv     { 0.0f, 0.0f };
+    std::array<float, 2> vcaSlowEnv { 0.0f, 0.0f };
     float vcaPreRmsSq = 0.0f, vcaPostRmsSq = 0.0f, vcaAutoTrimDb = 0.0f;
 
     float gateAtk = 0.01f, gateRel = 0.001f;
@@ -1610,6 +1658,8 @@ public:
         eqLin1x.prepare (baseSampleRate);
         dyn1x.prepare   (baseSampleRate);
 
+        eqHigh2x.prepare  (osRate);
+        eqHigh1x.prepare  (baseSampleRate);
         drive2x.prepare   (osRate);
         drive1x.prepare   (baseSampleRate);
         eqColor2x.prepare (osRate);
@@ -1628,6 +1678,7 @@ public:
         bypassWritePos = 0;
         eqLin1x.reset();
         dyn1x.reset();
+        eqHigh2x.reset();  eqHigh1x.reset();
         drive2x.reset();   drive1x.reset();
         eqColor2x.reset(); eqColor1x.reset();
         activeGrDb.store (0.0f);
@@ -1642,7 +1693,9 @@ public:
 
     void updateEq (int eqMode, float hpfHz, float lpfHz, const std::array<float, 6>& bandDb)
     {
-        eqLin1x.updateParameters (eqMode, hpfHz, lpfHz, bandDb);
+        eqLin1x.updateParameters  (eqMode, hpfHz, lpfHz, bandDb);
+        eqHigh2x.updateParameters (eqMode, bandDb[5]);
+        eqHigh1x.updateParameters (eqMode, bandDb[5]);
     }
 
     void configureDynamics (int compType, float thresholdDb, bool useScFilter, bool linkStereo)
@@ -1675,6 +1728,7 @@ public:
         else if (s.hqOversampling != lastHqActive)
         {
             oversampling.reset();
+            eqHigh2x.reset();  eqHigh1x.reset();
             drive2x.reset();   drive1x.reset();
             eqColor2x.reset(); eqColor1x.reset();
             lastHqActive = s.hqOversampling;
@@ -1684,6 +1738,7 @@ public:
         const int  eqMode         = eqLin1x.getMode();
         const float eqLofiAmt     = s.eqOn ? eqLin1x.getLofiDrive() : 0.0f;
         const bool eqColorActive  = (eqLofiAmt > 0.002f && eqMode > 0);
+        const bool eqHighActive   = s.eqOn && eqHigh2x.isActive();
         const bool parallelActive = s.parallelOn && (s.parallelAmount > 0.001f);
         const bool compBeforeEq   = (s.routingOrder == 1);
 
@@ -1715,7 +1770,7 @@ public:
 
         auto runNonlinearStage = [&] ()
         {
-            if (! (driveActive || eqColorActive))
+            if (! (eqHighActive || driveActive || eqColorActive))
             {
                 if (s.hqOversampling && bypassLatencySamples > 0)
                 {
@@ -1753,6 +1808,9 @@ public:
                 auto* uR = upBlock.getChannelPointer (1);
                 const size_t upN = upBlock.getNumSamples();
 
+                // Banda 6 (12 kHz) a 2x HQ libre de cramping antes de CyberDrive y Lo-Fi Color
+                if (eqHighActive)
+                    eqHigh2x.processStereoBlock (uL, uR, static_cast<int> (upN));
                 if (driveActive)
                     drive2x.processStereoBlock (uL, uR, upN, s.driveMode, s.driveAmount);
                 if (eqColorActive)
@@ -1763,6 +1821,8 @@ public:
             else
             {
                 const auto uN = static_cast<size_t> (n);
+                if (eqHighActive)
+                    eqHigh1x.processStereoBlock (ptrL, ptrR, n);
                 if (driveActive)
                     drive1x.processStereoBlock (ptrL, ptrR, uN, s.driveMode, s.driveAmount);
                 if (eqColorActive)
@@ -1792,6 +1852,7 @@ private:
     bool wasBypassedHq = false;
 
     LoFiGraphicEqLinear eqLin1x;
+    LoFiEqHighStage eqHigh2x, eqHigh1x;
     CyberDynamicsStage dyn1x;
 
     CyberDriveStage drive2x, drive1x;
