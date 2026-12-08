@@ -144,7 +144,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "chamberType", "Glitch / Shimmer Mode", juce::StringArray {
             "Reverse Sync Delay",
-            "Octave Shimmer Delay",
+            "Cyber Phase-Flange",
             "Dark Shimmer Hall",
             "Metallic Slap / Tunnel",
             "Custom WAV IR"
@@ -439,10 +439,11 @@ void ShangriLab2077Processor::processGlitchStage (const juce::AudioBuffer<float>
     const float chPre   = loadParam (pChamberPreDelay);
     const float chWid   = loadParam (pChamberWidth);
     const bool freezeOn = loadParam (pFreezeOn) >= 0.5f;
+    const bool underworld = (static_cast<int> (loadParam (pRoom)) != 0);
 
     acousticEngine.processGlitchChamber (feedBuffer, outputBuffer, chamberScratch,
                                          enabled, chType, chMix, chDec, chPre, chWid,
-                                         syncOn, hostBpm, extraPreDelayMs, freezeOn);
+                                         syncOn, hostBpm, extraPreDelayMs, freezeOn, underworld);
 }
 
 void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
