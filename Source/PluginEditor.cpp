@@ -2130,111 +2130,120 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
 
     switch (idx)
     {
-        case 0: // 01. Neon Alley - Cyber Lead Vocal
-            setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.42f, 0.28f, -0.62f, 0.65f, 0.32f, 0.62f, 0.65f, 0.32f);
-            setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.08f); setParam ("warbleAmt", 0.18f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.22f); setParam ("chamberDecay", 0.54f);
-            setEq6 (0.0f, -1.2f, 0.5f, 1.8f, 2.0f, 2.5f);
+        case 0: // 01. Neon Alley - Cyber Lead Vocal (2x HQ 12k Air + Anti-Sibilance + 3D ER)
+            setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.42f, 0.26f, -0.62f, 0.65f, 0.28f, 0.62f, 0.65f, 0.28f);
+            setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.06f); setParam ("warbleAmt", 0.16f);
+            setParam ("roomAirTail", 0.42f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.52f);
+            setEq6 (0.0f, -1.6f, 0.3f, 1.5f, 1.2f, 1.8f);
+            setParam ("compScFilter", 1.0f);
             break;
 
-        case 1: // 02. Dark Trap Vocal (-1 OCT FLIP)
+        case 1: // 02. Dark Trap Vocal (-1 OCT FLIP + Unclamped 42m Subway + Clean Lows)
             setParam ("room", 1.0f); setParam ("mic2Flipped", 1.0f);
-            setMics (0.0f, 0.12f, 1.0f, 0.0f, 0.35f, 0.48f, -0.65f, 0.72f, 0.28f, 0.65f, 0.72f, 0.28f);
-            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.26f);
-            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.26f); setParam ("chamberDecay", 0.66f);
-            setEq6 (1.5f, -1.5f, 0.0f, 2.2f, 1.5f, 1.0f);
+            setParam ("roomAirTail", 0.40f);
+            setMics (0.0f, 0.12f, 1.0f, 0.0f, 0.35f, 0.46f, -0.65f, 0.72f, 0.26f, 0.65f, 0.72f, 0.26f);
+            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.24f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.24f); setParam ("chamberDecay", 0.64f);
+            setEq6 (1.2f, -1.8f, 0.0f, 1.8f, 1.0f, 0.8f);
+            setParam ("compScFilter", 1.0f);
             break;
 
-        case 2: // 03. Reverse Swells Vocal (FAR FLIP)
+        case 2: // 03. Reverse Swells Vocal (FAR FLIP + De-Essed Reverse Sync Delay)
             setParam ("farFlipped", 1.0f); setParam ("delaySync", 1.0f);
-            setMics (0.0f, 0.15f, 1.0f, 0.0f, 0.50f, 0.20f, -0.78f, 0.78f, 0.50f, 0.78f, 0.52f, 0.50f);
-            setParam ("chamberType", 0.0f); setParam ("chamberMix", 0.28f); setParam ("chamberDecay", 0.62f); setParam ("chamberPreDelay", 260.0f);
-            setEq6 (0.0f, -1.0f, 0.0f, 1.5f, 2.2f, 3.0f);
+            setParam ("roomAirTail", 0.44f);
+            setMics (0.0f, 0.15f, 1.0f, 0.0f, 0.50f, 0.20f, -0.78f, 0.78f, 0.46f, 0.78f, 0.52f, 0.46f);
+            setParam ("chamberType", 0.0f); setParam ("chamberMix", 0.26f); setParam ("chamberDecay", 0.60f); setParam ("chamberPreDelay", 260.0f);
+            setEq6 (0.0f, -1.5f, 0.0f, 1.4f, 1.4f, 2.0f);
+            setParam ("compScFilter", 1.0f);
             break;
 
-        case 3: // 04. Underworld Subway - Infinite Pad
+        case 3: // 04. Underworld Subway - Infinite Pad (Full 42m 3D Tunnel + 2x HQ Air)
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f); setParam ("roomAirTail", 0.78f);
-            setMics (0.0f, 0.30f, 0.80f, 0.0f, 0.60f, 0.46f, -0.82f, 0.85f, 0.52f, 0.82f, 0.85f, 0.52f);
-            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.44f); setParam ("chamberDecay", 0.88f);
-            setParam ("eqHpf", 40.0f); setEq6 (2.0f, 0.0f, -1.0f, 1.0f, 2.0f, 3.5f);
+            setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f); setParam ("roomAirTail", 0.72f);
+            setMics (0.0f, 0.30f, 0.82f, 0.0f, 0.60f, 0.44f, -0.82f, 0.85f, 0.48f, 0.82f, 0.85f, 0.48f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.42f); setParam ("chamberDecay", 0.86f);
+            setParam ("eqHpf", 40.0f); setEq6 (1.8f, -0.8f, -1.0f, 1.0f, 1.5f, 2.4f);
             break;
 
-        case 4: // 05. Asymmetric MicroShift Wide (L/R Balanced — FAR L mas cerca/bajo, FAR R mas lejos/alto!)
-            setParam ("phaseAlign", 0.0f); // FREE DELAY fisico + blindaje Anti-Comb-Filtering 4 capas
-            setParam ("mic2HarmMode", 1.0f); setParam ("pairSpread", 1.15f); setParam ("roomAirTail", 0.52f);
-            setMics (0.0f, 0.14f, 0.96f, 0.0f, 0.42f, 0.18f, -0.68f, 0.28f, 0.48f, 0.76f, 0.64f, 0.74f);
+        case 4: // 05. Asymmetric MicroShift Wide (L/R Balanced — FAR L cerca, FAR R lejos + 3D ER)
+            setParam ("phaseAlign", 0.0f);
+            setParam ("mic2HarmMode", 1.0f); setParam ("pairSpread", 1.15f); setParam ("roomAirTail", 0.46f);
+            setMics (0.0f, 0.14f, 0.96f, 0.0f, 0.42f, 0.18f, -0.68f, 0.28f, 0.46f, 0.76f, 0.64f, 0.70f);
             setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.48f);
-            setEq6 (0.0f, -0.8f, 0.4f, 1.5f, 2.2f, 2.4f);
+            setEq6 (0.0f, -1.4f, 0.3f, 1.3f, 1.4f, 1.6f);
+            setParam ("compScFilter", 1.0f);
             break;
 
-        case 5: // 06. Octave Shimmer Delay - Cinematic Lead
+        case 5: // 06. Octave Shimmer Delay - Cinematic Lead (Silky 2x HQ 12k + Formant Shimmer)
             setParam ("source", 2.0f); setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f);
-            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.48f, 0.36f, -0.70f, 0.70f, 0.30f, 0.70f, 0.70f, 0.30f);
-            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.28f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.38f); setParam ("chamberDecay", 0.68f); setParam ("chamberPreDelay", 260.0f);
-            setParam ("eqHpf", 55.0f); setEq6 (0.0f, 0.0f, 0.8f, 1.8f, 2.4f, 2.2f);
+            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.48f, 0.34f, -0.70f, 0.70f, 0.28f, 0.70f, 0.70f, 0.28f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.26f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.36f); setParam ("chamberDecay", 0.66f); setParam ("chamberPreDelay", 260.0f);
+            setParam ("eqHpf", 55.0f); setEq6 (0.0f, -0.6f, 0.6f, 1.6f, 1.6f, 1.8f);
             break;
 
-        case 6: // 07. Cyber Slap & Chorus Vocal
-            setParam ("mic2HarmMode", 2.0f); setParam ("pairSpread", 1.25f);
-            setMics (0.0f, 0.14f, 0.95f, 0.0f, 0.46f, 0.52f, -0.78f, 0.60f, 0.30f, 0.78f, 0.60f, 0.30f);
-            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.34f);
-            setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.42f);
+        case 6: // 07. Cyber Slap & Chorus Vocal (Clean Slap + De-Mud + 2x HQ Air)
+            setParam ("mic2HarmMode", 2.0f); setParam ("pairSpread", 1.22f); setParam ("roomAirTail", 0.40f);
+            setMics (0.0f, 0.14f, 0.96f, 0.0f, 0.46f, 0.48f, -0.78f, 0.60f, 0.28f, 0.78f, 0.60f, 0.28f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.30f);
+            setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.16f); setParam ("chamberDecay", 0.40f);
+            setEq6 (0.0f, -1.6f, 0.4f, 1.2f, 1.0f, 1.4f);
+            setParam ("compScFilter", 1.0f);
             break;
 
-        case 7: // 08. Industrial Subway Drums (VCA Smash)
+        case 7: // 08. Industrial Subway Drums (VCA Smash Auto-Rel + Full 42m Subway ER)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f);
             setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 0.0f);
-            setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.38f, 0.0f, -0.78f, 0.80f, 0.60f, 0.78f, 0.80f, 0.60f);
-            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.34f);
-            setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.48f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -22.0f); setParam ("compMix", 0.78f);
-            setParam ("parCompOn", 1.0f); setParam ("parCompAmt", 0.48f);
-            setParam ("eqHpf", 30.0f); setEq6 (2.5f, -1.0f, 1.2f, 2.0f, 1.5f, 1.0f);
+            setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.38f, 0.0f, -0.78f, 0.80f, 0.56f, 0.78f, 0.80f, 0.56f);
+            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.32f);
+            setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.46f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -22.0f); setParam ("compMix", 0.78f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompAmt", 0.46f);
+            setParam ("eqHpf", 30.0f); setEq6 (2.4f, -1.4f, 1.0f, 1.8f, 1.2f, 0.8f);
             break;
 
-        case 8: // 09. Gated Subway Drums (Gate / Slicer)
+        case 8: // 09. Gated Subway Drums (Gate / Slicer + Unclamped 42m Tunnel Reflections)
             setParam ("chainOrder", 4.0f); setParam ("source", 1.0f); setParam ("room", 1.0f);
-            setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 0.0f); setParam ("roomAirTail", 0.75f);
-            setMics (0.0f, 0.18f, 0.90f, 0.0f, 0.40f, 0.0f, -0.82f, 0.85f, 0.78f, 0.82f, 0.85f, 0.78f);
-            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.34f); setParam ("chamberDecay", 0.78f);
+            setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 0.0f); setParam ("roomAirTail", 0.70f);
+            setMics (0.0f, 0.18f, 0.90f, 0.0f, 0.40f, 0.0f, -0.82f, 0.85f, 0.72f, 0.82f, 0.85f, 0.72f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.32f); setParam ("chamberDecay", 0.76f);
             setParam ("compType", 2.0f); setParam ("compThresh", -24.0f); setParam ("compMix", 0.95f);
-            setParam ("eqHpf", 32.0f); setEq6 (2.0f, -1.2f, 0.8f, 2.4f, 1.8f, 1.2f);
+            setParam ("eqHpf", 32.0f); setEq6 (2.0f, -1.4f, 0.8f, 2.0f, 1.4f, 1.0f);
             break;
 
         case 9: // 10. Lo-Fi VHS Warble & Broken Radio
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.26f); setParam ("warbleAmt", 0.44f);
-            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.58f);
-            setMics (0.0f, 0.20f, 1.0f, 0.0f, 0.45f, 0.0f, -0.55f, 0.68f, 0.28f, 0.55f, 0.68f, 0.28f);
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.24f); setParam ("warbleAmt", 0.42f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.56f);
+            setMics (0.0f, 0.20f, 1.0f, 0.0f, 0.45f, 0.0f, -0.55f, 0.68f, 0.26f, 0.55f, 0.68f, 0.26f);
             setParam ("eqMode", 3.0f); setParam ("eqHpf", 360.0f); setParam ("eqLpf", 3800.0f);
-            setEq6 (-4.0f, -2.0f, 3.5f, 4.5f, -2.5f, -5.0f);
+            setEq6 (-4.0f, -2.0f, 3.5f, 4.2f, -2.5f, -5.0f);
             break;
 
-        case 10: // 11. 12-Bit SP Sampler Grit
+        case 10: // 11. 12-Bit SP Sampler Grit (VCA Smash Auto-Rel + 12-Bit DAC)
             setParam ("source", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.38f); setParam ("warbleAmt", 0.14f);
-            setMics (0.0f, 0.16f, 1.0f, 0.0f, 0.40f, 0.0f, -0.60f, 0.58f, 0.30f, 0.60f, 0.58f, 0.30f);
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.36f); setParam ("warbleAmt", 0.14f);
+            setMics (0.0f, 0.16f, 1.0f, 0.0f, 0.40f, 0.0f, -0.60f, 0.58f, 0.28f, 0.60f, 0.58f, 0.28f);
             setParam ("eqMode", 2.0f); setParam ("eqHpf", 28.0f); setParam ("eqLpf", 11500.0f);
-            setEq6 (2.2f, 1.0f, 0.0f, 2.4f, 3.0f, -1.5f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.68f);
+            setEq6 (2.2f, 0.8f, 0.0f, 2.0f, 2.4f, -1.5f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.68f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 11: // 12. Cyberpunk Shoegaze Guitar
+        case 11: // 12. Cyberpunk Shoegaze Guitar (Full 42m Subway + Reverse FAR + 2x HQ Air)
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 1.0f);
             setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f);
-            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.38f, -0.82f, 0.80f, 0.46f, 0.82f, 0.80f, 0.46f);
-            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.30f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.40f); setParam ("chamberDecay", 0.72f);
-            setParam ("eqHpf", 95.0f); setEq6 (0.0f, -1.5f, 1.5f, 2.0f, 1.8f, 1.5f);
+            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.36f, -0.82f, 0.80f, 0.44f, 0.82f, 0.80f, 0.44f);
+            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.28f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.38f); setParam ("chamberDecay", 0.70f);
+            setParam ("eqHpf", 95.0f); setEq6 (0.0f, -1.8f, 1.2f, 1.8f, 1.4f, 1.2f);
             break;
 
         case 12: // 13. FX Bus - 100% Wet Octave Shimmer
             setParam ("mode", 0.0f); setParam ("room", 1.0f); setParam ("farFlipped", 1.0f); setParam ("mic2HarmMode", 1.0f);
-            setMics (0.0f, 0.16f, 0.0f, 0.0f, 0.55f, 0.44f, -0.85f, 0.82f, 0.68f, 0.85f, 0.64f, 0.68f);
-            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.14f); setParam ("warbleAmt", 0.28f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.68f); setParam ("chamberDecay", 0.82f);
-            setParam ("eqHpf", 140.0f); setParam ("compOn", 0.0f);
+            setMics (0.0f, 0.16f, 0.0f, 0.0f, 0.55f, 0.42f, -0.85f, 0.82f, 0.62f, 0.85f, 0.64f, 0.62f);
+            setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.12f); setParam ("warbleAmt", 0.26f);
+            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.64f); setParam ("chamberDecay", 0.80f);
+            setParam ("eqHpf", 145.0f); setParam ("compOn", 0.0f);
             break;
 
         default: break;
