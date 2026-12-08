@@ -1230,7 +1230,7 @@ void Cyber4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<floa
         "1. Stand 2: DETUNE / CYBER CHORUS / CYBER SLAP — press [F] to FLIP into Mono-Safe -1 OCT SUB.\n"
         "2. FAR L/R: 4-Layer Anti-Comb MicroShift widens mono tracks; turn off LINK 3+4 for asymmetric Haas!\n"
         "3. FLIP [F] on Stands 3+4: Live REVERSE grains (Y = grain size, X = pan, stereo asymmetric).\n"
-        "4. Rack Right: Try 'Octave Shimmer Delay' + FREEZE for lush harmonic echoes.";
+        "4. Rack Right: 'Cyber Phase-Flange' = Optical Phaser (Alley) / Thru-Zero Tape Flanger (Underworld)!";
 
     g.setColour (juce::Colour (0xffd5eaf5));
     g.setFont (juce::Font (juce::FontOptions (8.6f)));
@@ -1648,14 +1648,14 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
         "03. Reverse Swells Vocal (FAR FLIP)",
         "04. Underworld Subway - Infinite Pad",
         "05. Asymmetric MicroShift Wide (L/R Balanced)",
-        "06. Octave Shimmer Delay - Cinematic Lead",
+        "06. Cyber Phase-Flange - Liquid Lead",
         "07. Cyber Slap & Chorus Vocal",
         "08. Industrial Subway Drums (VCA Smash)",
         "09. Gated Subway Drums (Gate / Slicer)",
         "10. Lo-Fi VHS Warble & Broken Radio",
         "11. 12-Bit SP Sampler Grit",
         "12. Cyberpunk Shoegaze Guitar",
-        "13. FX Bus - 100% Wet Octave Shimmer"
+        "13. FX Bus - 100% Wet Dark Shimmer"
     }, 1);
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
     presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
@@ -1771,7 +1771,7 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setupCombo (roomBox,      { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, roomLbl, "DIMENSION");
     setupCombo (harmModeBox,  { "DETUNE (Discord)", "CYBER CHORUS", "CYBER SLAP" }, harmModeLbl, "STAND 2 MODE");
     setupCombo (driveModeBox, { "Wavefolder", "Industrial Fuzz", "Dark VHS Tape" }, driveModeLbl, "DRIVE CIRCUIT");
-    setupCombo (chamberBox,   { "Reverse Sync Delay", "Octave Shimmer Delay", "Dark Shimmer Hall", "Metallic Slap / Tunnel", "Custom WAV IR" }, chamberLbl, "GLITCH / SHIMMER");
+    setupCombo (chamberBox,   { "Reverse Sync Delay", "Cyber Phase-Flange", "Dark Shimmer Hall", "Metallic Slap / Tunnel", "Custom WAV IR" }, chamberLbl, "GLITCH / SHIMMER");
     setupCombo (eqModeBox,    { "Clean 2077", "Cassette", "12-Bit DAC", "Broken Radio" }, eqModeLbl, "LO-FI FLAVOR");
     setupCombo (compBox,      { "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer" }, compLbl, "DYN ENGINE");
     setupCombo (parRouteBox,  { "All Bus", "Stage Mics" }, parRouteLbl, "PAR ROUTE");
@@ -2010,12 +2010,29 @@ void ShangriLab2077Editor::updateDelayTimeFormatting()
     lastDelaySync   = pDelaySync != nullptr && pDelaySync->load (std::memory_order_relaxed) >= 0.5f;
     lastChamberType = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
 
-    const bool syncedNoteMode = lastDelaySync && (lastChamberType == 0 || lastChamberType == 1 || lastChamberType == 3);
-    chPreLbl.setText (syncedNoteMode ? "SYNC NOTE" : (lastChamberType == 2 ? "PRE-DELAY" : "TIME (ms)"),
-                      juce::dontSendNotification);
+    const bool isPhaseFlange  = (lastChamberType == 1);
+    const bool syncedNoteMode = lastDelaySync && (lastChamberType == 0 || lastChamberType == 3);
 
-    chPreSlider.textFromValueFunction = [syncedNoteMode] (double val) -> juce::String
+    chDecayLbl.setText (isPhaseFlange ? "RESONANCE" : (lastChamberType == 2 ? "DECAY" : "FEEDBACK"),
+                        juce::dontSendNotification);
+
+    if (isPhaseFlange)
+        chPreLbl.setText (lastDelaySync ? "RATE (SYNC)" : "RATE (Hz)", juce::dontSendNotification);
+    else
+        chPreLbl.setText (syncedNoteMode ? "SYNC NOTE" : (lastChamberType == 2 ? "PRE-DELAY" : "TIME (ms)"),
+                          juce::dontSendNotification);
+
+    const bool syncCopy = lastDelaySync;
+    chPreSlider.textFromValueFunction = [isPhaseFlange, syncedNoteMode, syncCopy] (double val) -> juce::String
     {
+        if (isPhaseFlange)
+        {
+            if (syncCopy)
+                return CyberGlitchDelayAndShimmer::getModSyncDivisionName (
+                    CyberGlitchDelayAndShimmer::getModSyncDivisionIndex (static_cast<float> (val)));
+            const float hz = CyberGlitchDelayAndShimmer::getModRateHzFromKnob (static_cast<float> (val), false, 120.0);
+            return juce::String (hz, 2) + " Hz";
+        }
         if (syncedNoteMode)
             return CyberGlitchDelayAndShimmer::getSyncDivisionName (
                 CyberGlitchDelayAndShimmer::getSyncDivisionIndex (static_cast<float> (val)));
@@ -2130,11 +2147,11 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
 
     switch (idx)
     {
-        case 0: // 01. Neon Alley - Cyber Lead Vocal (2x HQ 12k Air + Anti-Sibilance + 3D ER)
+        case 0: // 01. Neon Alley - Cyber Lead Vocal (Dark Shimmer Hall + 2x HQ 12k Air + 3D ER)
             setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.42f, 0.26f, -0.62f, 0.65f, 0.28f, 0.62f, 0.65f, 0.28f);
             setParam ("cyberFxRoute", 2.0f); setParam ("bitcrushAmt", 0.06f); setParam ("warbleAmt", 0.16f);
             setParam ("roomAirTail", 0.42f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.52f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.48f); setParam ("chamberPreDelay", 26.0f);
             setEq6 (0.0f, -1.6f, 0.3f, 1.5f, 1.2f, 1.8f);
             setParam ("compScFilter", 1.0f);
             break;
@@ -2175,11 +2192,11 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
             setParam ("compScFilter", 1.0f);
             break;
 
-        case 5: // 06. Octave Shimmer Delay - Cinematic Lead (Silky 2x HQ 12k + Formant Shimmer)
-            setParam ("source", 2.0f); setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f);
-            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.48f, 0.34f, -0.70f, 0.70f, 0.28f, 0.70f, 0.70f, 0.28f);
-            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.26f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.36f); setParam ("chamberDecay", 0.66f); setParam ("chamberPreDelay", 260.0f);
+        case 5: // 06. Cyber Phase-Flange - Liquid Lead (Optical Bi-Phase 2 BAR Sync + Low-End Safe)
+            setParam ("source", 2.0f); setParam ("room", 0.0f); setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f);
+            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.48f, 0.32f, -0.70f, 0.70f, 0.26f, 0.70f, 0.70f, 0.26f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.24f);
+            setParam ("delaySync", 1.0f); setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.36f); setParam ("chamberDecay", 0.56f); setParam ("chamberPreDelay", 340.0f); setParam ("chamberWidth", 1.05f);
             setParam ("eqHpf", 55.0f); setEq6 (0.0f, -0.6f, 0.6f, 1.6f, 1.6f, 1.8f);
             break;
 
@@ -2229,20 +2246,20 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.68f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 11: // 12. Cyberpunk Shoegaze Guitar (Full 42m Subway + Reverse FAR + 2x HQ Air)
+        case 11: // 12. Cyberpunk Shoegaze Guitar (Thru-Zero Tape Flanger 4 BAR Sync + Full 42m Subway)
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 1.0f);
             setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f); setParam ("farFlipped", 1.0f);
-            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.36f, -0.82f, 0.80f, 0.44f, 0.82f, 0.80f, 0.44f);
-            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.28f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.38f); setParam ("chamberDecay", 0.70f);
+            setMics (0.0f, 0.22f, 0.92f, 0.0f, 0.50f, 0.34f, -0.82f, 0.80f, 0.42f, 0.82f, 0.80f, 0.42f);
+            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.26f);
+            setParam ("delaySync", 1.0f); setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.42f); setParam ("chamberDecay", 0.62f); setParam ("chamberPreDelay", 415.0f); setParam ("chamberWidth", 1.15f);
             setParam ("eqHpf", 95.0f); setEq6 (0.0f, -1.8f, 1.2f, 1.8f, 1.4f, 1.2f);
             break;
 
-        case 12: // 13. FX Bus - 100% Wet Octave Shimmer
+        case 12: // 13. FX Bus - 100% Wet Dark Shimmer
             setParam ("mode", 0.0f); setParam ("room", 1.0f); setParam ("farFlipped", 1.0f); setParam ("mic2HarmMode", 1.0f);
             setMics (0.0f, 0.16f, 0.0f, 0.0f, 0.55f, 0.42f, -0.85f, 0.82f, 0.62f, 0.85f, 0.64f, 0.62f);
             setParam ("cyberFxOn", 1.0f); setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.12f); setParam ("warbleAmt", 0.26f);
-            setParam ("chamberType", 1.0f); setParam ("chamberMix", 0.64f); setParam ("chamberDecay", 0.80f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.62f); setParam ("chamberDecay", 0.82f); setParam ("chamberPreDelay", 28.0f);
             setParam ("eqHpf", 145.0f); setParam ("compOn", 0.0f);
             break;
 
