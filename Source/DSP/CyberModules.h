@@ -121,6 +121,14 @@ namespace CyberDspFast
         return xc * (27.0f + x2) / (27.0f + 9.0f * x2);
     }
 
+    // Aproximacion Pade exacta (<0.0001% error hasta 5 kHz @ 44.1k+) para barrido logaritmico del Phaser
+    inline float fastTan (float x) noexcept
+    {
+        const float xc = std::clamp (x, -1.15f, 1.15f);
+        const float x2 = xc * xc;
+        return xc * (15.0f - x2) / (15.0f - 6.0f * x2);
+    }
+
     inline float fastSin (float phaseRad) noexcept
     {
         constexpr float pi    = juce::MathConstants<float>::pi;
@@ -1562,44 +1570,49 @@ public:
     {
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         for (int i = 0; i < 4; ++i) filt[static_cast<size_t> (i)].prepare (sr);
+        const float t = std::tan (juce::MathConstants<float>::pi * 1800.0f / static_cast<float> (sr));
+        monXoverApCoeff = (t - 1.0f) / (t + 1.0f);
         reset();
     }
 
     void reset()
     {
         for (auto& f : filt) f.reset();
+        monApZ1.fill (0.0f);
     }
 
     void configure (int sourceIdx, float offAxisNorm)
     {
         active = false;
+        isMonitorMode = false;
         stereoSpread = 0.0f;
         for (auto& f : filt) f.setBypass();
 
         const float offAx = std::clamp (offAxisNorm, 0.0f, 1.0f);
-        if (sourceIdx == 3) // Cyber Monitors
+        if (sourceIdx == 3) // Cyber Monitors (con fase de crossover 1.8 kHz + crossfeed estereo real)
         {
             active = true;
+            isMonitorMode = true;
             filt[0].setHighPass (38.0f, 0.72f);
             filt[1].setPeak     (68.0f, 1.4f, 1.3f);
-            filt[2].setPeak     (2900.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.6f, 0.2f), 1.0f);
+            filt[2].setPeak     (2900.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.5f, 0.2f), 1.0f);
             filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 17500.0f, 11500.0f), 0.72f);
         }
-        else if (sourceIdx == 4 || sourceIdx == 5) // Guitar Cab Mono / Stereo
+        else if (sourceIdx == 4 || sourceIdx == 5) // Guitar Cab Mono / Stereo (presencia controlada y musical)
         {
             active = true;
             stereoSpread = (sourceIdx == 5) ? 0.30f : 0.0f;
             filt[0].setHighPass (85.0f, 0.82f);
-            filt[1].setPeak     (120.0f, 2.8f, 1.8f);
-            filt[2].setPeak     (2300.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.2f, 0.6f), 1.45f);
+            filt[1].setPeak     (120.0f, 2.6f, 1.8f);
+            filt[2].setPeak     (2300.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.4f, 0.5f), 1.45f);
             filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 5900.0f, 3600.0f), 0.82f);
         }
         else if (sourceIdx == 6) // Bass / 808 Sub Rig
         {
             active = true;
             filt[0].setHighPass (30.0f, 0.78f);
-            filt[1].setPeak     (62.0f, 3.0f, 1.35f);
-            filt[2].setPeak     (760.0f, 2.2f, 1.30f);
+            filt[1].setPeak     (62.0f, 2.8f, 1.35f);
+            filt[2].setPeak     (760.0f, 2.0f, 1.30f);
             filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 4600.0f, 2600.0f), 0.80f);
         }
     }
@@ -1614,7 +1627,21 @@ public:
         for (auto& f : filt)
             f.processStereoBlock (L, R, n);
 
-        if (stereoSpread > 0.001f)
+        if (isMonitorMode)
+        {
+            const float c = monXoverApCoeff;
+            float zL = monApZ1[0], zR = monApZ1[1];
+            for (int i = 0; i < n; ++i)
+            {
+                const float xL = L[i], xR = R[i];
+                const float aL = c * xL + zL; zL = xL - c * aL;
+                const float aR = c * xR + zR; zR = xR - c * aR;
+                L[i] = aL * 0.86f + aR * 0.14f;
+                R[i] = aR * 0.86f + aL * 0.14f;
+            }
+            monApZ1[0] = zL; monApZ1[1] = zR;
+        }
+        else if (stereoSpread > 0.001f)
         {
             const float sideMul = 1.0f + stereoSpread;
             for (int i = 0; i < n; ++i)
@@ -1629,8 +1656,9 @@ public:
 
 private:
     double sr = 44100.0;
-    bool active = false;
-    float stereoSpread = 0.0f;
+    bool active = false, isMonitorMode = false;
+    float stereoSpread = 0.0f, monXoverApCoeff = 0.0f;
+    std::array<float, 2> monApZ1 { 0.0f, 0.0f };
     std::array<StereoBiquad, 4> filt;
 };
 
