@@ -836,6 +836,35 @@ public:
         return names[static_cast<size_t> (std::clamp (divIdx, 0, 7))];
     }
 
+    static int getModSyncDivisionIndex (float knobValMs) noexcept
+    {
+        const float norm = std::clamp (knobValMs / 600.0f, 0.0f, 0.9999f);
+        return std::clamp (static_cast<int> (std::floor (norm * 8.0f)), 0, 7);
+    }
+
+    static const char* getModSyncDivisionName (int divIdx) noexcept
+    {
+        static constexpr std::array<const char*, 8> names {
+            "1/8", "1/4", "1/2", "1 BAR", "2 BAR", "4 BAR", "6 BAR", "8 BAR"
+        };
+        return names[static_cast<size_t> (std::clamp (divIdx, 0, 7))];
+    }
+
+    static float getModRateHzFromKnob (float knobValMs, bool syncToBpm, double hostBpm) noexcept
+    {
+        if (syncToBpm)
+        {
+            static constexpr std::array<float, 8> beats {
+                0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 24.0f, 32.0f
+            };
+            const int div = getModSyncDivisionIndex (knobValMs);
+            const double bpm = std::clamp (hostBpm, 40.0, 240.0);
+            return static_cast<float> ((bpm / 60.0) / static_cast<double> (beats[static_cast<size_t> (div)]));
+        }
+        const float norm = std::clamp (knobValMs / 600.0f, 0.0f, 1.0f);
+        return 0.08f * CyberDspFast::fastExp2 (norm * 5.8138f); // 0.08 Hz .. 4.50 Hz
+    }
+
     void prepare (double sampleRate, int maxBlockSize)
     {
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
@@ -881,6 +910,18 @@ public:
         delaySibAtk = 1.0f - std::exp (-1.0f / (0.0018f * fs));
         delaySibRel = 1.0f - std::exp (-1.0f / (0.0320f * fs));
 
+        // Cyber Phase-Flange (Opcion C): Crossover Low-End Safe (180 Hz) + buffer tape flanger (16 KB @ 48 kHz)
+        modLowSplit.prepare (sr, 180.0f);
+        const size_t fNeed = std::max<size_t> (512, static_cast<size_t> (sr * 0.016) + 32);
+        flangeSize = 1;
+        while (flangeSize < fNeed) flangeSize <<= 1;
+        flangeMask = flangeSize - 1;
+        flangeStorage.assign (flangeSize * 2, 0.0f);
+        flangeWritePos = 0;
+        modFbLpCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 4800.0f / fs);
+        flangeRefSamps = 0.0032f * fs;
+        flangeMaxSpanSamps = 0.0026f * fs;
+
         smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtk = 1.0f - std::exp (-1.0f / (0.005f * fs));
         duckRel = 1.0f - std::exp (-1.0f / (0.140f * fs));
@@ -911,6 +952,15 @@ public:
         octFormantWarm.reset(); octFormantDip1.reset(); octFormantDip2.reset();
         octSilkHpf.reset(); octSilkLpf.reset(); octSilkLpf2.reset(); shimmerLpf.reset(); outHpf.reset();
         delaySibBp.reset(); delaySibEnv.fill (0.0f); delaySibRef = 0.0f;
+        modLowSplit.reset();
+        std::fill (flangeStorage.begin(), flangeStorage.end(), 0.0f);
+        flangeWritePos = 0;
+        for (auto& chAp : phApZ) chAp.fill (0.0f);
+        phFbState.fill (0.0f);
+        flFbState.fill (0.0f);
+        modLfoPhase = 0.0f;
+        smUnderworld = 0.0f;
+        underworldInit = false;
         customConvolver.reset();
         smDelaySamps = 0.0f;
         delayInit = false;
@@ -939,7 +989,7 @@ public:
                   bool enabled, int modeIdx, float sendMix,
                   float decayFb, float timeOrPreMs, float stereoWidth,
                   bool syncToBpm, double hostBpm, float extraPreDelayMs,
-                  bool freezeOn) noexcept
+                  bool freezeOn, bool underworldMode = false) noexcept
     {
         if (! enabled || sendMix <= 0.001f || feedBuffer.getNumChannels() < 2 || outputBuffer.getNumChannels() < 2)
         {
@@ -952,6 +1002,10 @@ public:
                 shimmerDiffuser.beginProgressiveClear();
                 shimmerPitch.reset();
                 shimmerFbL = shimmerFbR = 0.0f;
+                for (auto& chAp : phApZ) chAp.fill (0.0f);
+                phFbState.fill (0.0f); flFbState.fill (0.0f);
+                std::fill (flangeStorage.begin(), flangeStorage.end(), 0.0f);
+                flangeWritePos = 0;
                 duckEnv = 0.0f;
                 delayInit = false;
                 wasActive = false;
@@ -990,6 +1044,12 @@ public:
                 shimmerPitch.reset();
                 octSilkHpf.reset();
                 octSilkLpf.reset();
+                modLowSplit.reset();
+                for (auto& chAp : phApZ) chAp.fill (0.0f);
+                phFbState.fill (0.0f); flFbState.fill (0.0f);
+                std::fill (flangeStorage.begin(), flangeStorage.end(), 0.0f);
+                flangeWritePos = 0;
+                underworldInit = false;
             }
         }
 
@@ -1087,86 +1147,121 @@ public:
                 grainWritePos = (grainWritePos + 1) & grainMask;
             }
         }
-        else if (mode == 1) // 1: OCTAVE SHIMMER DELAY (Pre +1 OCT Formant-Down -> Delay Sync -> Nebulosa Reverb)
+        else if (mode == 1) // 1: CYBER PHASE-FLANGE (Opcion C: Optical Bi-Phase en Alley / Thru-Zero Tape Flanger en Underworld)
         {
-            if (mode != lastModeIdx || std::abs (decayFb - lastFdnDecay) > 0.004f)
+            lastModeIdx = 1;
+
+            const float rateHz = getModRateHzFromKnob (timeOrPreMs, syncToBpm, hostBpm);
+            constexpr float pi     = juce::MathConstants<float>::pi;
+            constexpr float twoPi  = juce::MathConstants<float>::twoPi;
+            constexpr float halfPi = juce::MathConstants<float>::halfPi;
+
+            // Cuando FREEZE esta activo, el LFO se detiene suavemente creando un filtro/comb congelado!
+            const float lfoInc = freezeOn ? 0.0f : (twoPi * rateHz / fs);
+            const float stereoPhaseOff = std::clamp (stereoWidth, 0.0f, 1.5f) * halfPi; // 0..135 deg (90 deg @ 1.0)
+            const float phFb = std::clamp (decayFb * 0.78f, 0.0f, 0.78f);
+            const float flFb = std::clamp (decayFb * 0.72f, 0.0f, 0.72f);
+            const float targetUw = underworldMode ? 1.0f : 0.0f;
+            if (! underworldInit)
             {
-                static constexpr std::array<float, 8> octDelays { 31.7f, 41.9f, 52.3f, 64.1f, 77.3f, 91.9f, 107.3f, 124.7f };
-                const float rt60 = 2.40f + decayFb * 5.20f;
-                shimmerFdn.setProfile (octDelays, rt60, 0.42f, 0.78f, 140.0f);
-                lastModeIdx  = mode;
-                lastFdnDecay = decayFb;
+                smUnderworld = targetUw;
+                underworldInit = true;
             }
 
-            const float fbGain = freezeOn ? 0.94f : std::clamp (0.22f + decayFb * 0.52f, 0.14f, 0.74f);
-            const float maxD   = static_cast<float> (delaySize - 16);
-
-            float* dL = delayStorage.data();
-            float* dR = dL + delaySize;
+            const float invFsPi = pi / fs;
+            const float lFbLp   = modFbLpCoeff;
+            const float refD    = flangeRefSamps;
+            const float spanD   = flangeMaxSpanSamps;
+            float* flBufL = flangeStorage.data();
+            float* flBufR = flBufL + flangeSize;
+            size_t fWp = flangeWritePos;
+            const size_t fMask = flangeMask;
+            const size_t fSize = flangeSize;
 
             for (int i = 0; i < numSamples; ++i)
             {
-                smDelaySamps += smoothCoeff * (targetDelaySamps - smDelaySamps);
+                smUnderworld += smoothCoeff * (targetUw - smUnderworld);
+                if (std::abs (targetUw - smUnderworld) < 1.0e-4f) smUnderworld = targetUw;
 
-                const float inL = freezeOn ? 0.0f : fL[i];
-                const float inR = freezeOn ? 0.0f : fR[i];
+                modLfoPhase += lfoInc;
+                if (modLfoPhase >= twoPi) modLfoPhase -= twoPi;
 
-                // 1. Pre-acondicionamiento suave (elimina subgraves y sibilancias duras antes del octavador)
-                const float preL = octPreLpf.processSample (0, octPreHpf.processSample (0, inL));
-                const float preR = octPreLpf.processSample (1, octPreHpf.processSample (1, inR));
+                float phR = modLfoPhase + stereoPhaseOff;
+                if (phR >= twoPi) phR -= twoPi;
 
-                // 2. +1 OCT estereo con micro-desafinacion organica (clavado en +1 OCT, nunca sube a +2/+3)
-                float rawOctL = 0.0f, rawOctR = 0.0f;
-                shimmerPitch.processStereoSample (preL, preR, 2.003f, 1.996f, rawOctL, rawOctR);
+                // Low-End Safe (< 180 Hz): solo modulamos > 180 Hz para mantener bombo, bajo y cuerpo vocal intactos
+                float loL = 0.0f, hiL = 0.0f;
+                float loR = 0.0f, hiR = 0.0f;
+                modLowSplit.processSample (0, fL[i], loL, hiL);
+                modLowSplit.processSample (1, fR[i], loR, hiR);
 
-                // 3. Esculpido Formant-Down (baja el centro espectral manteniendo +1 OCT:
-                //    cuerpo calido +4.2dB @ 420Hz, corte anti-ardilla -6.5dB @ 1.75kHz y -5.5dB @ 3.6kHz,
-                //    filtro seda 24dB/oct @ 3.9kHz + redondeo suave de cinta)
-                float fOctL = octSilkHpf.processSample     (0, rawOctL);
-                fOctL       = octFormantWarm.processSample (0, fOctL);
-                fOctL       = octFormantDip1.processSample (0, fOctL);
-                fOctL       = octFormantDip2.processSample (0, fOctL);
-                fOctL       = octSilkLpf2.processSample    (0, octSilkLpf.processSample (0, fOctL));
-                fOctL       = CyberDspFast::fastTanh (fOctL * 1.15f) * 0.87f;
+                const float sinL = CyberDspFast::fastSin (modLfoPhase);
+                const float sinR = CyberDspFast::fastSin (phR);
 
-                float fOctR = octSilkHpf.processSample     (1, rawOctR);
-                fOctR       = octFormantWarm.processSample (1, fOctR);
-                fOctR       = octFormantDip1.processSample (1, fOctR);
-                fOctR       = octFormantDip2.processSample (1, fOctR);
-                fOctR       = octSilkLpf2.processSample    (1, octSilkLpf.processSample (1, fOctR));
-                fOctR       = CyberDspFast::fastTanh (fOctR * 1.15f) * 0.87f;
+                float outPhL = 0.0f, outPhR = 0.0f;
+                float outFlL = 0.0f, outFlR = 0.0f;
 
-                // 4. Delay Ping-Pong Sync alimentado por +1 OCT Formant-Down (74%) + ancla calida (26%)
-                const float dTapL = std::clamp (smDelaySamps, 16.0f, maxD);
-                const float dTapR = std::clamp (smDelaySamps * 0.75f, 16.0f, maxD);
-                float tapL = readRingFrac (dL, delayWritePos, delayMask, delaySize, dTapL);
-                float tapR = readRingFrac (dR, delayWritePos, delayMask, delaySize, dTapR);
+                // Rama A: OPTICAL BI-PHASE (6 etapas All-Pass, barrido logaritmico 240..3840 Hz, feedback calido)
+                if (smUnderworld < 0.999f)
+                {
+                    const float fcL = 240.0f * CyberDspFast::fastExp2 ((0.5f + 0.5f * sinL) * 4.0f);
+                    const float fcR = 240.0f * CyberDspFast::fastExp2 ((0.5f + 0.5f * sinR) * 4.0f);
+                    const float gL  = CyberDspFast::fastTan (fcL * invFsPi);
+                    const float gR  = CyberDspFast::fastTan (fcR * invFsPi);
+                    const float cL  = (gL - 1.0f) / (gL + 1.0f);
+                    const float cR  = (gR - 1.0f) / (gR + 1.0f);
 
-                tapL = fbLpf.processSample (0, fbHpf.processSample (0, tapL));
-                tapR = fbLpf.processSample (1, fbHpf.processSample (1, tapR));
+                    float xL = hiL + phFbState[0] * phFb;
+                    auto& zL = phApZ[0];
+                    for (size_t st = 0; st < 6; ++st)
+                    {
+                        const float ap = cL * xL + zL[st];
+                        zL[st] = xL - cL * ap;
+                        xL = ap;
+                    }
+                    phFbState[0] += lFbLp * (CyberDspFast::fastTanh (xL * 0.95f) - phFbState[0]);
+                    outPhL = xL * 0.76f + hiL * 0.28f;
 
-                const float feedDelayL = fOctL * 0.74f + preL * 0.26f;
-                const float feedDelayR = fOctR * 0.74f + preR * 0.26f;
-                const float nextL = feedDelayL + tapR * fbGain;
-                const float nextR = feedDelayR + tapL * fbGain;
-                dL[delayWritePos] = CyberDspFast::fastTanh (nextL * 0.88f) / 0.88f;
-                dR[delayWritePos] = CyberDspFast::fastTanh (nextR * 0.88f) / 0.88f;
+                    float xR = hiR + phFbState[1] * phFb;
+                    auto& zR = phApZ[1];
+                    for (size_t st = 0; st < 6; ++st)
+                    {
+                        const float ap = cR * xR + zR[st];
+                        zR[st] = xR - cR * ap;
+                        xR = ap;
+                    }
+                    phFbState[1] += lFbLp * (CyberDspFast::fastTanh (xR * 0.95f) - phFbState[1]);
+                    outPhR = xR * 0.76f + hiR * 0.28f;
+                }
 
-                // 5. Nebulosa Reverb Cloud (Difusor 2 etapas + Hadamard FDN 8 lineas SIMD)
-                //    Los ecos octavados entran a la nube y se derriten encima de la pista!
-                float cloudInL = tapL * 0.82f + fOctL * 0.22f;
-                float cloudInR = tapR * 0.82f + fOctR * 0.22f;
-                shimmerDiffuser.processStereo (cloudInL, cloudInR, 0.64f);
+                // Rama B: THRU-ZERO TAPE FLANGER (2 cintas cruzando el punto cero 3.2 ms + saturacion VHS en feedback)
+                if (smUnderworld > 0.001f)
+                {
+                    flBufL[fWp] = hiL + flFbState[0] * flFb;
+                    flBufR[fWp] = hiR + flFbState[1] * flFb;
 
-                float nebulaL = 0.0f, nebulaR = 0.0f;
-                shimmerFdn.processStereo (cloudInL, cloudInR, nebulaL, nebulaR, freezeOn);
+                    // Curva suave que acaricia el cruce por cero (0.6..5.8 ms pasando exactamente por 3.2 ms)
+                    const float shL = 0.55f * sinL + 0.45f * (sinL * sinL * sinL);
+                    const float shR = 0.55f * sinR + 0.45f * (sinR * sinR * sinR);
 
-                // Salida 100% nebulosa musical (cero octava cruda seca al frente)
-                sL[i] = nebulaL * 0.94f + cloudInL * 0.20f;
-                sR[i] = nebulaR * 0.94f + cloudInR * 0.20f;
+                    const float refL = readRingFrac (flBufL, fWp, fMask, fSize, refD);
+                    const float swpL = readRingFrac (flBufL, fWp, fMask, fSize, refD + shL * spanD);
+                    flFbState[0] += lFbLp * (CyberDspFast::fastTanh (swpL * 0.95f) - flFbState[0]);
+                    outFlL = (refL - 0.90f * swpL) * 0.80f;
 
-                delayWritePos = (delayWritePos + 1) & delayMask;
+                    const float refR = readRingFrac (flBufR, fWp, fMask, fSize, refD);
+                    const float swpR = readRingFrac (flBufR, fWp, fMask, fSize, refD + shR * spanD);
+                    flFbState[1] += lFbLp * (CyberDspFast::fastTanh (swpR * 0.95f) - flFbState[1]);
+                    outFlR = (refR - 0.90f * swpR) * 0.80f;
+
+                    fWp = (fWp + 1) & fMask;
+                }
+
+                const float invUw = 1.0f - smUnderworld;
+                sL[i] = outPhL * invUw + outFlL * smUnderworld;
+                sR[i] = outPhR * invUw + outFlR * smUnderworld;
             }
+            flangeWritePos = fWp;
         }
         else if (mode == 2 || mode == 3) // 2: DARK SHIMMER HALL | 3: METALLIC SLAP / TUNNEL
         {
@@ -1264,7 +1359,8 @@ public:
         outHpf.processStereoBlock (sL, sR, numSamples);
 
         const float midGain  = 0.5f * sendMix;
-        const float sideGain = 0.5f * stereoWidth * sendMix;
+        const float effWidth = (mode == 1) ? std::clamp (0.45f + stereoWidth * 0.55f, 0.45f, 1.25f) : stereoWidth;
+        const float sideGain = 0.5f * effWidth * sendMix;
         const float lDAtk = duckAtk, lDRel = duckRel;
         float lDuck = duckEnv;
 
@@ -1353,6 +1449,16 @@ private:
     float shimmerFbL = 0.0f, shimmerFbR = 0.0f;
     float metalLfo = 0.0f;
     bool delayInit = false, wasActive = false;
+
+    // Estado de Cyber Phase-Flange (Optical Bi-Phase + Thru-Zero Tape Flanger)
+    LR2SplitStereo modLowSplit;
+    size_t flangeSize = 2048, flangeMask = 2047, flangeWritePos = 0;
+    std::vector<float> flangeStorage;
+    std::array<std::array<float, 6>, 2> phApZ {};
+    std::array<float, 2> phFbState { 0.0f, 0.0f }, flFbState { 0.0f, 0.0f };
+    float modFbLpCoeff = 0.35f, flangeRefSamps = 154.0f, flangeMaxSpanSamps = 125.0f;
+    float modLfoPhase = 0.0f, smUnderworld = 0.0f;
+    bool underworldInit = false;
     int lastModeIdx = -1;
     float lastFdnDecay = -1.0f;
 
@@ -2284,11 +2390,11 @@ public:
                                bool enabled, int modeIdx, float sendMix,
                                float decayFb, float timeOrPreMs, float stereoWidth,
                                bool syncToBpm, double hostBpm, float extraPreDelayMs,
-                               bool freezeOn) noexcept
+                               bool freezeOn, bool underworldMode = false) noexcept
     {
         glitchRack.process (feedBuffer, outputBuffer, scratchBuffer,
                             enabled, modeIdx, sendMix, decayFb, timeOrPreMs, stereoWidth,
-                            syncToBpm, hostBpm, extraPreDelayMs, freezeOn);
+                            syncToBpm, hostBpm, extraPreDelayMs, freezeOn, underworldMode);
     }
 
 private:
