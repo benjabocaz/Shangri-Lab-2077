@@ -41,8 +41,8 @@ private:
     static juce::Image loadBinaryResourceImage (int resIdx);
 
     std::array<int, 2> roomResIdx   { -1, -1 }; // 0: Neon Alley, 1: Underworld Subway
-    std::array<int, 7> sourceResIdx { -1, -1, -1, -1, -1, -1, -1 };
-    std::array<juce::Image, 7> sourceImgs;
+    std::array<int, 14> sourceResIdx { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    std::array<juce::Image, 14> sourceImgs;
 
     std::map<int, juce::Image> knobCapCache;
 
