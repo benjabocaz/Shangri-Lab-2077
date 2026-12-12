@@ -43,6 +43,21 @@ public:
     // Mascara de 4 bits para Solo Multiple (bit 0 = mic 1 .. bit 3 = mic 4; 0 = sin solo)
     void setSoloMask (std::uint8_t mask) { soloMask.store (mask & 0x0Fu, std::memory_order_relaxed); }
     std::uint8_t getSoloMask() const     { return soloMask.load (std::memory_order_relaxed); }
+    std::uint32_t getStateRevision() const noexcept { return stateRevision.load (std::memory_order_relaxed); }
+
+    // Monitoreo MONO rapido en Master
+    void setMonoCheck (bool mono) noexcept { monoCheckAtomic.store (mono, std::memory_order_relaxed); }
+    bool isMonoCheck() const noexcept      { return monoCheckAtomic.load (std::memory_order_relaxed); }
+
+    // Comparador A / B en memoria (0% CPU)
+    int  getActiveAbSlot() const noexcept { return activeAbSlot; }
+    void selectAbSlot (int slotIdx);
+    void copyActiveAbToOther();
+
+    // Gestor de Presets y Packs (.shpreset en ~/Library/Audio/Presets/Ben Bocaz Audio/Shangri-Lab 2077)
+    static juce::File getPresetsRootFolder();
+    bool savePresetToFile (const juce::File& file);
+    bool loadPresetFromFile (const juce::File& file, bool keepIoGains);
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -82,6 +97,17 @@ private:
 
     std::atomic<float> outputVuDb { -60.0f };
     std::atomic<std::uint8_t> soloMask { 0 };
+    std::atomic<bool> monoCheckAtomic { false };
+    std::atomic<std::uint32_t> stateRevision { 0 };
+    std::atomic<bool> needsFilterRefresh { false };
+
+    std::array<juce::ValueTree, 2> abSlots;
+    int  activeAbSlot = 0;
+    bool abInitialized = false;
+
+    // Smart Auto-Sleep en silencios (0.0% CPU; jamas duerme mientras FREEZE esta activo!)
+    int  silentSamplesCount = 0;
+    bool isSleeping = false;
 
     // Punteros cacheados de APVTS (cero busquedas de strings en el hilo de audio)
     std::atomic<float>* pMode = nullptr;
