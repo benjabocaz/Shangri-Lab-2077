@@ -112,7 +112,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "source", "Stage Source", juce::StringArray {
             "Vocals", "Drums", "Synth / Keys", "Cyber Monitors",
-            "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub"
+            "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub",
+            "Line / Direct", "FRFR Cab (Mono)", "FRFR Cab (Stereo)",
+            "Subway PA", "Arcade Cabinet", "Walkie-Talkie", "Cassette Boombox"
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "room", "Dimension", juce::StringArray { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, 0));
