@@ -32,6 +32,7 @@ ShangriLab2077Processor::ShangriLab2077Processor()
     pMic2Flipped     = apvts.getRawParameterValue ("mic2Flipped");
     pFarFlipped      = apvts.getRawParameterValue ("farFlipped");
     pPairSpread      = apvts.getRawParameterValue ("pairSpread");
+    pRoomAttack      = apvts.getRawParameterValue ("roomAttack");
     pRoomAirTail     = apvts.getRawParameterValue ("roomAirTail");
 
     for (size_t i = 0; i < 4; ++i)
@@ -56,6 +57,17 @@ ShangriLab2077Processor::ShangriLab2077Processor()
     pEqLpf           = apvts.getRawParameterValue ("eqLpf");
     for (size_t b = 0; b < 6; ++b)
         pEqBand[b] = apvts.getRawParameterValue ("eqBand" + juce::String (static_cast<int> (b) + 1));
+
+    for (size_t m = 0; m < 3; ++m)
+    {
+        const juce::String pfx = "eqMic" + juce::String (static_cast<int> (m) + 2);
+        pMicEqOn[m]   = apvts.getRawParameterValue (pfx + "On");
+        pMicEqMode[m] = apvts.getRawParameterValue (pfx + "Mode");
+        pMicEqHpf[m]  = apvts.getRawParameterValue (pfx + "Hpf");
+        pMicEqLpf[m]  = apvts.getRawParameterValue (pfx + "Lpf");
+        for (size_t b = 0; b < 6; ++b)
+            pMicEqBand[m][b] = apvts.getRawParameterValue (pfx + "Band" + juce::String (static_cast<int> (b) + 1));
+    }
 
     pCompOn          = apvts.getRawParameterValue ("compOn");
     pCompType        = apvts.getRawParameterValue ("compType");
@@ -118,8 +130,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterBool> ("mainStereo",  "Core Stereo XY", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("mic2Flipped", "Stand 2 FLIP (-1 OCT)", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("farFlipped",  "Stands 3+4 FLIP (REVERSE)", false));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread",  "Harm / Wide", 0.0f, 1.5f, 1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Air / Tail",  0.0f, 1.0f, 0.48f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread",  "Harm / Wide",  0.0f, 1.5f, 1.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAttack",  "Stage Attack", 0.0f, 1.0f, 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Air / Tail",   0.0f, 1.0f, 0.48f));
 
     // 4 Atriles: Default Blank Canvas (1:CORE 1.00 + 3/4:FAR sutiles 0.18, 2:HARM en 0.00)
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1X",    "Core X",     -1.0f, 1.0f,  0.00f));
@@ -176,6 +189,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
             bandNames[b], -12.0f, 12.0f, 0.0f));
     }
 
+    // EQs independientes de 6 Bandas + HPF/LPF + Lo-Fi Flavor para Atriles 2, 3 y 4 (OFF por defecto -> 0% CPU!)
+    const juce::StringArray eqFlavorNames {
+        "Clean 2077 (Flat)", "Cassette (Warm)", "12-Bit DAC (Crunch)", "Broken Radio (Mid)"
+    };
+    static constexpr std::array<const char*, 3> standEqLbls { "2:HARM EQ ", "3:FAR L EQ ", "4:FAR R EQ " };
+    for (int m = 2; m <= 4; ++m)
+    {
+        const juce::String pfx = "eqMic" + juce::String (m);
+        const juce::String lbl (standEqLbls[static_cast<size_t> (m - 2)]);
+        p.push_back (std::make_unique<juce::AudioParameterBool>   (pfx + "On",   lbl + "Power", false));
+        p.push_back (std::make_unique<juce::AudioParameterChoice> (pfx + "Mode", lbl + "Flavor", eqFlavorNames, 0));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (
+            pfx + "Hpf", lbl + "HPF (Hz)", juce::NormalisableRange<float> (20.0f, 1200.0f, 1.0f, 0.35f), 20.0f));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (
+            pfx + "Lpf", lbl + "LPF (Hz)", juce::NormalisableRange<float> (800.0f, 20000.0f, 1.0f, 0.35f), 20000.0f));
+        for (size_t b = 0; b < 6; ++b)
+        {
+            p.push_back (std::make_unique<juce::AudioParameterFloat> (
+                pfx + "Band" + juce::String (static_cast<int> (b) + 1),
+                lbl + bandNames[b], -12.0f, 12.0f, 0.0f));
+        }
+    }
+
     // Rack Abajo Centro: CYBER DYNAMICS & PARALLEL
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compOn", "Dynamics Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
@@ -190,7 +226,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("parCompOn",  "Parallel Crush ON", false));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("parCompAmt", "Parallel Blend", 0.0f, 1.0f, 0.35f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "parCompRoute", "Parallel Route", juce::StringArray { "All Bus", "Stage Mics" }, 1));
+        "parCompRoute", "Parallel Route", juce::StringArray { "All Bus", "Stage Mics", "Glitch / Ch", "1:CORE Mic" }, 1));
 
     // Master Output
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("outputGain", "Output (dB)", -18.0f, 12.0f, 0.0f));
@@ -310,6 +346,33 @@ void ShangriLab2077Processor::updateFiltersAndChain (bool force)
         lastEqBands = bands;
     }
 
+    for (size_t m = 0; m < 3; ++m)
+    {
+        const bool  mOn   = loadParam (pMicEqOn[m]) >= 0.5f;
+        const int   mMode = static_cast<int> (loadParam (pMicEqMode[m]));
+        const float mHpf  = loadParam (pMicEqHpf[m]);
+        const float mLpf  = loadParam (pMicEqLpf[m]);
+        std::array<float, 6> mBands {};
+        bool mChg = force || (mOn != lastMicEqOn[m]) || (mMode != lastMicEqMode[m])
+                 || (std::abs (mHpf - lastMicEqHpf[m]) > 0.25f)
+                 || (std::abs (mLpf - lastMicEqLpf[m]) > 1.0f);
+        for (size_t b = 0; b < 6; ++b)
+        {
+            mBands[b] = loadParam (pMicEqBand[m][b]);
+            if (std::abs (mBands[b] - lastMicEqBands[m][b]) > 0.01f)
+                mChg = true;
+        }
+        if (mChg)
+        {
+            acousticEngine.updateMicEq (static_cast<int> (m), mOn, mMode, mHpf, mLpf, mBands);
+            lastMicEqOn[m]    = mOn;
+            lastMicEqMode[m]  = mMode;
+            lastMicEqHpf[m]   = mHpf;
+            lastMicEqLpf[m]   = mLpf;
+            lastMicEqBands[m] = mBands;
+        }
+    }
+
     const int compType  = static_cast<int> (loadParam (pCompType));
     const float thresh  = loadParam (pCompThresh);
     const bool scLink   = loadParam (pCompScLink) >= 0.5f;
@@ -357,8 +420,10 @@ void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer
     cfg.farFlipped        = loadParam (pFarFlipped) >= 0.5f;
     cfg.soloMask          = soloMask.load (std::memory_order_relaxed);
     cfg.pairSpread        = loadParam (pPairSpread);
+    cfg.roomAttack        = loadParam (pRoomAttack);
     cfg.roomAirTail       = loadParam (pRoomAirTail);
     cfg.roomParallelCrush = parOn && (parRoute == 1);
+    cfg.mainParallelCrush = parOn && (parRoute == 3);
     cfg.roomParallelAmt   = loadParam (pParCompAmt);
     cfg.hostBpm           = hostBpm;
     cfg.delaySync         = loadParam (pDelaySync) >= 0.5f;
@@ -449,12 +514,16 @@ void ShangriLab2077Processor::processGlitchStage (const juce::AudioBuffer<float>
     const float chDec   = loadParam (pChamberDecay);
     const float chPre   = loadParam (pChamberPreDelay);
     const float chWid   = loadParam (pChamberWidth);
-    const bool freezeOn = loadParam (pFreezeOn) >= 0.5f;
+    const bool freezeOn   = loadParam (pFreezeOn) >= 0.5f;
     const bool underworld = (static_cast<int> (loadParam (pRoom)) != 0);
+    const bool parOn      = loadParam (pParCompOn) >= 0.5f;
+    const int  parRoute   = static_cast<int> (loadParam (pParCompRoute));
+    const float parAmt    = loadParam (pParCompAmt);
 
     acousticEngine.processGlitchChamber (feedBuffer, outputBuffer, chamberScratch,
                                          enabled, chType, chMix, chDec, chPre, chWid,
-                                         syncOn, hostBpm, extraPreDelayMs, freezeOn, underworld);
+                                         syncOn, hostBpm, extraPreDelayMs, freezeOn, underworld,
+                                         parOn && (parRoute == 2), parAmt);
 }
 
 void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
