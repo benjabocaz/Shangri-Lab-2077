@@ -462,6 +462,28 @@ public:
         ic1eq[1] = ic1R; ic2eq[1] = ic2R;
     }
 
+    inline void processMonoBlock (float* M, int numSamples) noexcept
+    {
+        if (! active || numSamples <= 0) return;
+
+        const float la1 = a1, la2 = a2, la3 = a3;
+        const float lm0 = m0, lm1 = m1, lm2 = m2;
+        float ic1 = ic1eq[0], ic2 = ic2eq[0];
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float v0 = M[i];
+            const float v3 = v0 - ic2;
+            const float v1 = la1 * ic1 + la2 * v3;
+            const float v2 = ic2 + la2 * ic1 + la3 * v3;
+            ic1 = 2.0f * v1 - ic1;
+            ic2 = 2.0f * v2 - ic2;
+            M[i] = lm0 * v0 + lm1 * v1 + lm2 * v2;
+        }
+
+        ic1eq[0] = ic1; ic2eq[0] = ic2;
+    }
+
 private:
     double sr = 44100.0;
     bool active = false;
@@ -1122,9 +1144,197 @@ public:
         }
     }
 
+    void processMonoBlock (float* M, size_t numSamples, int eqMode, float drive) noexcept
+    {
+        if (eqMode == 0 || drive <= 0.002f || numSamples == 0) return;
+
+        const float lSub = subSplitCoeff;
+        const float lHi  = hiSplitCoeff;
+        const float lDcC = dcCoeff;
+
+        if (eqMode == 1)
+        {
+            const float g = 1.0f + drive * 1.65f;
+            const float bias = 0.09f * drive;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invScale = 1.0f / (g * std::max (0.3f, 1.0f - bt * bt));
+            const float hiSoft = 0.22f * drive;
+            float sHi = hiState[0], lDcIn = dcIn[0], lDcOut = dcOut[0];
+            for (size_t i = 0; i < numSamples; ++i)
+            {
+                const float x = M[i];
+                sHi += lHi * (x - sHi);
+                const float xSoft = x - (x - sHi) * hiSoft;
+                const float y = (CyberDspFast::fastTanh (xSoft * g + bias) - bt) * invScale;
+                const float dc = y - lDcIn + lDcC * lDcOut;
+                lDcIn = y; lDcOut = dc;
+                M[i] = dc;
+            }
+            hiState[0] = sHi; dcIn[0] = lDcIn; dcOut[0] = lDcOut;
+        }
+        else if (eqMode == 2)
+        {
+            const float levels = juce::jmap (drive, 0.0f, 1.0f, 140.0f, 28.0f);
+            const float invLevels = 1.0f / levels;
+            const float gritMix = 0.42f * drive;
+            float sSub = subState[0], lDcIn = dcIn[0], lDcOut = dcOut[0];
+            for (size_t i = 0; i < numSamples; ++i)
+            {
+                const float x = M[i];
+                sSub += lSub * (x - sSub);
+                const float hi = x - sSub;
+                const float qHi = std::round (std::clamp (hi, -1.5f, 1.5f) * levels) * invLevels;
+                const float y = sSub + hi + (qHi - hi) * gritMix;
+                const float dc = y - lDcIn + lDcC * lDcOut;
+                lDcIn = y; lDcOut = dc;
+                M[i] = dc;
+            }
+            subState[0] = sSub; dcIn[0] = lDcIn; dcOut[0] = lDcOut;
+        }
+        else
+        {
+            const float g = 1.0f + drive * 2.8f;
+            const float bias = 0.16f * drive;
+            const float bt = CyberDspFast::fastTanh (bias);
+            const float invNorm = 1.0f / (1.0f + drive * 1.15f);
+            float sSub = subState[0], lDcIn = dcIn[0], lDcOut = dcOut[0];
+            for (size_t i = 0; i < numSamples; ++i)
+            {
+                const float x = M[i];
+                sSub += lSub * (x - sSub);
+                const float midBand = x - sSub * 0.45f;
+                const float y = (CyberDspFast::fastTanh (midBand * g + bias) - bt) * invNorm;
+                const float dc = y - lDcIn + lDcC * lDcOut;
+                lDcIn = y; lDcOut = dc;
+                M[i] = dc;
+            }
+            subState[0] = sSub; dcIn[0] = lDcIn; dcOut[0] = lDcOut;
+        }
+    }
+
 private:
     float subSplitCoeff = 0.015f, hiSplitCoeff = 0.25f, dcCoeff = 0.9996f;
     std::array<float, 2> subState {}, hiState {}, dcIn {}, dcOut {};
+};
+
+//==============================================================================
+// CyberStandLoFiEq (EQ Grafico 6 Bandas + HPF/LPF + Lo-Fi Flavor por Atril!)
+// Usado en 2:HARM (estereo), 3:FAR L (mono) y 4:FAR R (mono) -> 0.0% CPU en OFF!
+//==============================================================================
+class CyberStandLoFiEq
+{
+public:
+    static constexpr int NumBands = 6;
+    static constexpr std::array<float, NumBands> BandFreqs { 60.0f, 220.0f, 750.0f, 2000.0f, 5000.0f, 12000.0f };
+
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        hpf.prepare (sr);
+        lpf.prepare (sr);
+        radioFocus.prepare (sr);
+        for (auto& b : bands) b.prepare (sr);
+        colorStage.prepare (sr);
+        reset();
+    }
+
+    void reset()
+    {
+        hpf.reset();
+        lpf.reset();
+        radioFocus.reset();
+        for (auto& b : bands) b.reset();
+        colorStage.reset();
+    }
+
+    void configure (bool eqOn, int eqMode, float hpfHz, float lpfHz,
+                    const std::array<float, NumBands>& bandDb)
+    {
+        if (! eqOn)
+        {
+            if (active) reset();
+            active = false;
+            currentMode = 0;
+            lofiDrive = 0.0f;
+            return;
+        }
+
+        currentMode = std::clamp (eqMode, 0, 3);
+        float filterQ = 0.78f;
+        if (currentMode == 1)      filterQ = 0.92f;
+        else if (currentMode == 2) filterQ = 1.15f;
+        else if (currentMode == 3) filterQ = 1.75f;
+
+        if (hpfHz > 22.0f) hpf.setHighPass (hpfHz, filterQ);
+        else               hpf.setBypass();
+
+        if (lpfHz < 19600.0f) lpf.setLowPass (lpfHz, filterQ);
+        else                  lpf.setBypass();
+
+        if (currentMode == 3)      radioFocus.setBell     (1450.0f, 2.4f, 1.35f);
+        else if (currentMode == 1) radioFocus.setLowShelf (95.0f,   0.9f, 0.70f);
+        else                       radioFocus.setBypass();
+
+        const float qMid = (currentMode == 0) ? 1.35f : ((currentMode == 3) ? 1.70f : 1.15f);
+        bands[0].setLowShelf  (BandFreqs[0], bandDb[0], 0.72f);
+        bands[1].setBell      (BandFreqs[1], bandDb[1], qMid);
+        bands[2].setBell      (BandFreqs[2], bandDb[2], qMid);
+        bands[3].setBell      (BandFreqs[3], bandDb[3], qMid);
+        bands[4].setBell      (BandFreqs[4], bandDb[4], qMid);
+        const float hiDb = (currentMode == 1) ? (bandDb[5] * 0.85f) : bandDb[5];
+        bands[5].setHighShelf (BandFreqs[5], hiDb, 0.70f);
+
+        float boostEnergy = 0.0f;
+        for (int i = 0; i < NumBands; ++i)
+            boostEnergy += std::max (0.0f, bandDb[static_cast<size_t> (i)]);
+        const float midHighBoost = std::max (0.0f, bandDb[2]) + std::max (0.0f, bandDb[3]) + std::max (0.0f, bandDb[4]);
+
+        if (currentMode == 0)      lofiDrive = 0.0f;
+        else if (currentMode == 1) lofiDrive = std::clamp (0.18f + boostEnergy * 0.014f, 0.0f, 0.65f);
+        else if (currentMode == 2) lofiDrive = std::clamp (0.22f + midHighBoost * 0.022f, 0.0f, 0.78f);
+        else                       lofiDrive = std::clamp (0.34f + boostEnergy * 0.018f, 0.0f, 0.88f);
+
+        bool anyWork = (currentMode > 0 && lofiDrive > 0.002f)
+                    || hpf.isActive() || lpf.isActive() || radioFocus.isActive();
+        for (const auto& b : bands)
+            if (b.isActive()) { anyWork = true; break; }
+        active = anyWork;
+    }
+
+    bool isActive() const noexcept { return active; }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        if (! active || numSamples <= 0) return;
+        hpf.processStereoBlock        (L, R, numSamples);
+        lpf.processStereoBlock        (L, R, numSamples);
+        radioFocus.processStereoBlock (L, R, numSamples);
+        for (auto& b : bands)
+            b.processStereoBlock (L, R, numSamples);
+        if (currentMode > 0 && lofiDrive > 0.002f)
+            colorStage.processStereoBlock (L, R, static_cast<size_t> (numSamples), currentMode, lofiDrive);
+    }
+
+    inline void processMonoBlock (float* M, int numSamples) noexcept
+    {
+        if (! active || numSamples <= 0) return;
+        hpf.processMonoBlock        (M, numSamples);
+        lpf.processMonoBlock        (M, numSamples);
+        radioFocus.processMonoBlock (M, numSamples);
+        for (auto& b : bands)
+            b.processMonoBlock (M, numSamples);
+        if (currentMode > 0 && lofiDrive > 0.002f)
+            colorStage.processMonoBlock (M, static_cast<size_t> (numSamples), currentMode, lofiDrive);
+    }
+
+private:
+    double sr = 44100.0;
+    bool active = false;
+    int currentMode = 0;
+    float lofiDrive = 0.0f;
+    TptSvfStereo hpf, lpf, radioFocus;
+    std::array<TptSvfStereo, NumBands> bands;
+    LoFiEqColorStage colorStage;
 };
 
 //==============================================================================
