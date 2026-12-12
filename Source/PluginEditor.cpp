@@ -947,6 +947,40 @@ void CyberMiniIconButton::paintButton (juce::Graphics& g, bool isOver, bool isDo
     g.fillPath (tri);
 }
 
+void CyberSlotTabButton::paintButton (juce::Graphics& g, bool isOver, bool isDown)
+{
+    auto area = getLocalBounds().toFloat().reduced (0.5f);
+    const juce::Colour neonCyan (0xff2cf5ff);
+    const juce::Colour neonMag  (0xffff3bd4);
+
+    g.setColour (selected ? neonCyan.withAlpha (0.18f)
+                          : (isDown ? juce::Colour (0xff1a2b3f)
+                                    : (isOver ? juce::Colour (0xff142030) : juce::Colour (0xff0a0f18))));
+    g.fillRoundedRectangle (area, 3.5f);
+    g.setColour (selected ? neonCyan : (isOver ? juce::Colour (0xff3c5f7d) : juce::Colour (0xff24354a)));
+    g.drawRoundedRectangle (area, 3.5f, selected ? 1.3f : 0.9f);
+
+    const float ledR = 3.0f;
+    const float ledX = area.getX() + 7.5f;
+    const float ledY = area.getCentreY();
+    if (moduleActive)
+    {
+        const auto ledCol = selected ? neonCyan : neonMag;
+        g.setColour (ledCol.withAlpha (0.40f));
+        g.fillEllipse (ledX - ledR * 1.7f, ledY - ledR * 1.7f, ledR * 3.4f, ledR * 3.4f);
+        g.setColour (ledCol);
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xff263445));
+    }
+    g.fillEllipse (ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f);
+
+    g.setColour (selected ? juce::Colour (0xfff2fbff) : juce::Colour (0xff8ab4c9));
+    g.setFont (juce::Font (juce::FontOptions (8.3f).withStyle ("Bold")));
+    g.drawText (getButtonText(), area.withTrimmedLeft (13.0f).reduced (1.5f, 0.0f), juce::Justification::centred);
+}
+
 //==============================================================================
 // CyberVuMeter
 //==============================================================================
@@ -1820,6 +1854,10 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     pFarFlipped  = audioProcessor.apvts.getRawParameterValue ("farFlipped");
     pDelaySync   = audioProcessor.apvts.getRawParameterValue ("delaySync");
     pChamberType = audioProcessor.apvts.getRawParameterValue ("chamberType");
+    pEqOn        = audioProcessor.apvts.getRawParameterValue ("eqOn");
+    pMicEqOn[0]  = audioProcessor.apvts.getRawParameterValue ("eqMic2On");
+    pMicEqOn[1]  = audioProcessor.apvts.getRawParameterValue ("eqMic3On");
+    pMicEqOn[2]  = audioProcessor.apvts.getRawParameterValue ("eqMic4On");
 
     canvasRoot.addAndMakeVisible (vuMeter);
     canvasRoot.addAndMakeVisible (roomPad);
@@ -1979,6 +2017,20 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     canvasRoot.addAndMakeVisible (roomOnBtn);
     canvasRoot.addAndMakeVisible (delaySyncBtn);
     canvasRoot.addAndMakeVisible (chamberOnBtn);
+    eqSlotMainBtn.onClick = [this] { setActiveEqSlot (0); };
+    eqSlotMic2Btn.onClick = [this] { setActiveEqSlot (1); };
+    eqSlotMic3Btn.onClick = [this] { setActiveEqSlot (2); };
+    eqSlotMic4Btn.onClick = [this] { setActiveEqSlot (3); };
+    canvasRoot.addAndMakeVisible (eqSlotMainBtn);
+    canvasRoot.addAndMakeVisible (eqSlotMic2Btn);
+    canvasRoot.addAndMakeVisible (eqSlotMic3Btn);
+    canvasRoot.addAndMakeVisible (eqSlotMic4Btn);
+
+    eqSlotInfoLbl.setJustificationType (juce::Justification::centredRight);
+    eqSlotInfoLbl.setColour (juce::Label::textColourId, juce::Colour (0xff7da7bd));
+    eqSlotInfoLbl.setFont (juce::Font (juce::FontOptions (8.2f).withStyle ("Bold")));
+    canvasRoot.addAndMakeVisible (eqSlotInfoLbl);
+
     canvasRoot.addAndMakeVisible (eqOnBtn);
     canvasRoot.addAndMakeVisible (compOnBtn);
     canvasRoot.addAndMakeVisible (compScLinkBtn);
@@ -2013,7 +2065,7 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setupCombo (chamberBox,   { "Reverse Sync Delay", "Cyber Phase-Flange", "Dark Shimmer Hall", "Metallic Slap / Tunnel", "Custom WAV IR" }, chamberLbl, "GLITCH / SHIMMER");
     setupCombo (eqModeBox,    { "Clean 2077 (Flat)", "Cassette (Warm)", "12-Bit DAC (Crunch)", "Broken Radio (Mid)" }, eqModeLbl, "LO-FI FLAVOR");
     setupCombo (compBox,      { "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer (Chop)" }, compLbl, "DYN ENGINE");
-    setupCombo (parRouteBox,  { "All Bus", "Stage Mics" }, parRouteLbl, "PAR ROUTE");
+    setupCombo (parRouteBox,  { "All Bus", "Stage Mics", "Glitch / Ch", "1:CORE Mic" }, parRouteLbl, "PAR ROUTE");
 
     setupKnob (bitcrushSlider, bitcrushLbl, "BITCRUSH",    360);
     setupKnob (warbleSlider,   warbleLbl,   "VHS WARBLE",  360);
@@ -2069,8 +2121,9 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     mic3GainSlider.onValueChange = [this, syncFarGain] { syncFarGain (2, 3, mic3GainSlider, mic4GainSlider); };
     mic4GainSlider.onValueChange = [this, syncFarGain] { syncFarGain (3, 2, mic4GainSlider, mic3GainSlider); };
 
-    setupKnob (pairWidthSlider, pairWidthLbl, "HARM WIDE",   350);
-    setupKnob (airTailSlider,   airTailLbl,   "AIR / TAIL",  350);
+    setupKnob (pairWidthSlider, pairWidthLbl, "HARM WIDE",    350);
+    setupKnob (roomAtkSlider,   roomAtkLbl,   "STAGE ATTACK", 350);
+    setupKnob (airTailSlider,   airTailLbl,   "AIR / TAIL",   350);
     setupKnob (chMixSlider,     chMixLbl,     "SEND",        360);
     setupKnob (chDecaySlider,   chDecayLbl,   "FEEDBACK",    360);
     setupKnob (chPreSlider,     chPreLbl,     "TIME / NOTE", 360);
@@ -2152,6 +2205,7 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     mic3GainAtt   = std::make_unique<SliderAtt> (v, "mic3Gain",        mic3GainSlider);
     mic4GainAtt   = std::make_unique<SliderAtt> (v, "mic4Gain",        mic4GainSlider);
     pairWidthAtt  = std::make_unique<SliderAtt> (v, "pairSpread",      pairWidthSlider);
+    roomAtkAtt    = std::make_unique<SliderAtt> (v, "roomAttack",      roomAtkSlider);
     airTailAtt    = std::make_unique<SliderAtt> (v, "roomAirTail",     airTailSlider);
     chMixAtt      = std::make_unique<SliderAtt> (v, "chamberMix",      chMixSlider);
     chDecayAtt    = std::make_unique<SliderAtt> (v, "chamberDecay",    chDecaySlider);
@@ -2166,11 +2220,43 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     parAmtAtt     = std::make_unique<SliderAtt> (v, "parCompAmt",      parAmtSlider);
     outGainAtt    = std::make_unique<SliderAtt> (v, "outputGain",      outGainSlider);
 
+    eqOnBtn.onClick = [this]
+    {
+        if (! isSwitchingEqSlot && ! isApplyingPreset)
+            mirrorEqParamIfLinked ("On", eqOnBtn.getToggleState() ? 1.0f : 0.0f);
+        updateEqSlotButtonsUI();
+    };
+    eqModeBox.onChange = [this]
+    {
+        if (! isSwitchingEqSlot && ! isApplyingPreset)
+            mirrorEqParamIfLinked ("Mode", static_cast<float> (std::max (0, eqModeBox.getSelectedItemIndex())));
+    };
+    eqHpfSlider.onValueChange = [this]
+    {
+        if (! isSwitchingEqSlot && ! isApplyingPreset && eqHpfSlider.isMouseButtonDown())
+            mirrorEqParamIfLinked ("Hpf", static_cast<float> (eqHpfSlider.getValue()));
+    };
+    eqLpfSlider.onValueChange = [this]
+    {
+        if (! isSwitchingEqSlot && ! isApplyingPreset && eqLpfSlider.isMouseButtonDown())
+            mirrorEqParamIfLinked ("Lpf", static_cast<float> (eqLpfSlider.getValue()));
+    };
+    for (size_t b = 0; b < 6; ++b)
+    {
+        eqBandSliders[b].onValueChange = [this, b]
+        {
+            if (! isSwitchingEqSlot && ! isApplyingPreset && eqBandSliders[b].isMouseButtonDown())
+                mirrorEqParamIfLinked ("Band" + juce::String (static_cast<int> (b) + 1),
+                                       static_cast<float> (eqBandSliders[b].getValue()));
+        };
+    }
+
     updateSoloButtonsUI();
     updateFlipButtonsUI();
     updateDelayTimeFormatting();
     updateModeVisuals (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
     updateAbButtonsUI();
+    updateEqSlotButtonsUI();
     updateViewModeButtonsUI();
     updateRackStageStatusUI();
     lastStateRevision = audioProcessor.getStateRevision();
@@ -2295,6 +2381,15 @@ void ShangriLab2077Editor::timerCallback()
     if (audioProcessor.getActiveAbSlot() != lastAbSlotUi)
         updateAbButtonsUI();
 
+    const std::array<bool, 4> curEqOn {
+        pEqOn       != nullptr && pEqOn->load       (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[0] != nullptr && pMicEqOn[0]->load (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[1] != nullptr && pMicEqOn[1]->load (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[2] != nullptr && pMicEqOn[2]->load (std::memory_order_relaxed) >= 0.5f
+    };
+    if (curEqOn != lastEqOnUi)
+        updateEqSlotButtonsUI();
+
     const auto curIrName = audioProcessor.getLoadedIRName();
     if (curIrName != lastIrName)
     {
@@ -2317,6 +2412,89 @@ void ShangriLab2077Editor::updateFlipButtonsUI()
     mic2SelBtn.setButtonText (lastMic2Flip ? "2: -1 OCT" : "2: HARM");
     mic3SelBtn.setButtonText (lastFarFlip  ? "3: REV L"  : "3: FAR L");
     mic4SelBtn.setButtonText (lastFarFlip  ? "4: REV R"  : "4: FAR R");
+
+    eqSlotMic2Btn.setButtonText (lastMic2Flip ? "2:-1 OCT" : "2:HARM");
+    eqSlotMic3Btn.setButtonText (lastFarFlip  ? "3:REV L"  : "3:FAR L");
+    eqSlotMic4Btn.setButtonText (lastFarFlip  ? "4:REV R"  : "4:FAR R");
+    updateEqSlotButtonsUI();
+}
+
+void ShangriLab2077Editor::setActiveEqSlot (int slotIdx)
+{
+    const int next = std::clamp (slotIdx, 0, 3);
+    if (activeEqSlot == next)
+    {
+        updateEqSlotButtonsUI();
+        return;
+    }
+
+    const juce::ScopedValueSetter<bool> switchGuard (isSwitchingEqSlot, true);
+    activeEqSlot = next;
+
+    const juce::String pfx = (activeEqSlot == 0)
+        ? juce::String ("eq")
+        : ("eqMic" + juce::String (activeEqSlot + 1));
+
+    eqOnAtt.reset();
+    eqModeAtt.reset();
+    eqHpfAtt.reset();
+    eqLpfAtt.reset();
+    for (auto& a : eqBandAtts) a.reset();
+
+    auto& v = audioProcessor.apvts;
+    eqOnAtt   = std::make_unique<ButtonAtt> (v, pfx + "On",   eqOnBtn);
+    eqModeAtt = std::make_unique<ComboAtt>  (v, pfx + "Mode", eqModeBox);
+    eqHpfAtt  = std::make_unique<SliderAtt> (v, pfx + "Hpf",  eqHpfSlider);
+    eqLpfAtt  = std::make_unique<SliderAtt> (v, pfx + "Lpf",  eqLpfSlider);
+    for (size_t b = 0; b < 6; ++b)
+        eqBandAtts[b] = std::make_unique<SliderAtt> (v, pfx + "Band" + juce::String (static_cast<int> (b) + 1), eqBandSliders[b]);
+
+    updateEqSlotButtonsUI();
+}
+
+void ShangriLab2077Editor::updateEqSlotButtonsUI()
+{
+    lastEqOnUi = {
+        pEqOn       != nullptr && pEqOn->load       (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[0] != nullptr && pMicEqOn[0]->load (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[1] != nullptr && pMicEqOn[1]->load (std::memory_order_relaxed) >= 0.5f,
+        pMicEqOn[2] != nullptr && pMicEqOn[2]->load (std::memory_order_relaxed) >= 0.5f
+    };
+
+    eqSlotMainBtn.setSelected     (activeEqSlot == 0);
+    eqSlotMic2Btn.setSelected     (activeEqSlot == 1);
+    eqSlotMic3Btn.setSelected     (activeEqSlot == 2);
+    eqSlotMic4Btn.setSelected     (activeEqSlot == 3);
+
+    eqSlotMainBtn.setModuleActive (lastEqOnUi[0]);
+    eqSlotMic2Btn.setModuleActive (lastEqOnUi[1]);
+    eqSlotMic3Btn.setModuleActive (lastEqOnUi[2]);
+    eqSlotMic4Btn.setModuleActive (lastEqOnUi[3]);
+
+    juce::String info;
+    if (activeEqSlot == 0)
+        info = hqModeBtn.getToggleState() ? "MAIN | 2x HQ" : "MAIN | 1x 0ms";
+    else if (activeEqSlot == 1)
+        info = lastMic2Flip ? "2:-1 OCT EQ" : "2:HARM EQ";
+    else if (link34Btn.getToggleState())
+        info = lastFarFlip ? "REV L+R LINK" : "FAR L+R LINK";
+    else
+        info = (activeEqSlot == 2) ? (lastFarFlip ? "3:REV L EQ" : "3:FAR L EQ")
+                                   : (lastFarFlip ? "4:REV R EQ" : "4:FAR R EQ");
+
+    eqSlotInfoLbl.setText (info, juce::dontSendNotification);
+}
+
+void ShangriLab2077Editor::mirrorEqParamIfLinked (const juce::String& suffix, float plainVal)
+{
+    if (syncingLinkedEq || ! link34Btn.getToggleState()) return;
+    if (activeEqSlot != 2 && activeEqSlot != 3) return;
+
+    const juce::ScopedValueSetter<bool> mirrorGuard (syncingLinkedEq, true);
+    const int partnerMicNum = (activeEqSlot == 2) ? 4 : 3;
+    const juce::String dstId = "eqMic" + juce::String (partnerMicNum) + suffix;
+    if (auto* pDst = audioProcessor.apvts.getParameter (dstId))
+        pDst->setValueNotifyingHost (pDst->convertTo0to1 (plainVal));
 }
 
 void ShangriLab2077Editor::updateDelayTimeFormatting()
@@ -2458,7 +2636,7 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
     setParam ("roomOn", 1.0f);       setParam ("freezeOn", 0.0f);
     setParam ("roomDeMud", 1.0f);    setParam ("mainStereo", 0.0f);
     setParam ("mic2Flipped", 0.0f);  setParam ("farFlipped", 0.0f);
-    setParam ("pairSpread", 1.0f);   setParam ("roomAirTail", 0.48f);
+    setParam ("pairSpread", 1.0f);   setParam ("roomAttack", 0.0f);   setParam ("roomAirTail", 0.48f);
     setParam ("chamberOn", 1.0f);    setParam ("delaySync", 1.0f);
     setParam ("chamberType", 1.0f);  setParam ("chamberMix", 0.22f);
     setParam ("chamberDecay", 0.56f);setParam ("chamberPreDelay", 250.0f);
@@ -2466,6 +2644,17 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
     setParam ("eqOn", 1.0f);         setParam ("eqMode", 1.0f);
     setParam ("eqHpf", 80.0f);       setParam ("eqLpf", 20000.0f);
     setEq6   (0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (int m = 2; m <= 4; ++m)
+    {
+        const juce::String pfx = "eqMic" + juce::String (m);
+        setParam (pfx + "On",   0.0f);
+        setParam (pfx + "Mode", 0.0f);
+        setParam (pfx + "Hpf",  20.0f);
+        setParam (pfx + "Lpf",  20000.0f);
+        for (int b = 1; b <= 6; ++b)
+            setParam (pfx + "Band" + juce::String (b), 0.0f);
+    }
     setParam ("compOn", 1.0f);       setParam ("compType", 0.0f);
     setParam ("compThresh", -18.0f); setParam ("compMix", 0.45f);
     setParam ("compScLink", 1.0f);   setParam ("compScFilter", 0.0f);
@@ -3321,6 +3510,9 @@ void ShangriLab2077Editor::setViewMode (CyberViewMode nextMode)
     viewMode = nextMode;
     const bool isRack = (viewMode == CyberViewMode::Rack);
 
+    if (isRack && activeEqSlot != 0)
+        setActiveEqSlot (0);
+
     updateViewModeButtonsUI();
     updateRackStageStatusUI();
 
@@ -3446,7 +3638,7 @@ void ShangriLab2077Editor::layoutControls()
         &mic2SelBtn, &mic2GainSlider, &solo2Btn, &mic2FlipBtn,
         &mic3SelBtn, &mic3GainSlider, &solo3Btn,
         &mic4SelBtn, &mic4GainSlider, &solo4Btn, &farFlipBtn,
-        &pairWidthLbl, &pairWidthSlider, &airTailLbl, &airTailSlider
+        &pairWidthLbl, &pairWidthSlider, &roomAtkLbl, &roomAtkSlider, &airTailLbl, &airTailSlider
     })
     {
         c->setVisible (! isRack);
@@ -3474,6 +3666,7 @@ void ShangriLab2077Editor::layoutControls()
         &fxRouteLbl, &fxRouteBox, &bitcrushLbl, &bitcrushSlider, &warbleLbl, &warbleSlider,
         &sourceLbl, &roomLbl, &harmModeLbl, &driveModeLbl,
         &chamberLbl, &loadIRBtn, &irNameLbl, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider,
+        &eqSlotMainBtn, &eqSlotMic2Btn, &eqSlotMic3Btn, &eqSlotMic4Btn, &eqSlotInfoLbl,
         &eqModeLbl, &compLbl, &compScLinkBtn, &compScFiltBtn, &parAmtLbl, &parAmtSlider, &parRouteLbl, &parRouteBox
     })
     {
@@ -3541,12 +3734,13 @@ void ShangriLab2077Editor::layoutControls()
         roomPad.setBounds        (36,   138, 1188, 534);
 
         const int yBtn = 678, yKnb = 698;
-        mic1SelBtn.setBounds (130, yBtn, 76, 17); mic1GainSlider.setBounds (134, yKnb, 68, 68); solo1Btn.setBounds (204, yKnb + 18, 22, 22);
-        mic2SelBtn.setBounds (310, yBtn, 76, 17); mic2GainSlider.setBounds (314, yKnb, 68, 68); solo2Btn.setBounds (384, yKnb + 8,  22, 20); mic2FlipBtn.setBounds (384, yKnb + 32, 22, 20);
-        mic3SelBtn.setBounds (490, yBtn, 76, 17); mic3GainSlider.setBounds (494, yKnb, 68, 68); solo3Btn.setBounds (564, yKnb + 18, 22, 22);
-        mic4SelBtn.setBounds (670, yBtn, 76, 17); mic4GainSlider.setBounds (674, yKnb, 68, 68); solo4Btn.setBounds (744, yKnb + 8,  22, 20); farFlipBtn.setBounds  (744, yKnb + 32, 22, 20);
-        pairWidthLbl.setBounds (840,  yBtn + 2, 96, 13); pairWidthSlider.setBounds (854,  yKnb, 68, 68);
-        airTailLbl.setBounds   (1010, yBtn + 2, 96, 13); airTailSlider.setBounds   (1024, yKnb, 68, 68);
+        mic1SelBtn.setBounds (92,  yBtn, 74, 17); mic1GainSlider.setBounds (95,  yKnb, 68, 68); solo1Btn.setBounds (165, yKnb + 18, 22, 22);
+        mic2SelBtn.setBounds (248, yBtn, 74, 17); mic2GainSlider.setBounds (251, yKnb, 68, 68); solo2Btn.setBounds (321, yKnb + 8,  22, 20); mic2FlipBtn.setBounds (321, yKnb + 32, 22, 20);
+        mic3SelBtn.setBounds (404, yBtn, 74, 17); mic3GainSlider.setBounds (407, yKnb, 68, 68); solo3Btn.setBounds (477, yKnb + 18, 22, 22);
+        mic4SelBtn.setBounds (560, yBtn, 74, 17); mic4GainSlider.setBounds (563, yKnb, 68, 68); solo4Btn.setBounds (633, yKnb + 8,  22, 20); farFlipBtn.setBounds  (633, yKnb + 32, 22, 20);
+        pairWidthLbl.setBounds (716,  yBtn + 2, 96, 13); pairWidthSlider.setBounds (730,  yKnb, 68, 68);
+        roomAtkLbl.setBounds   (876,  yBtn + 2, 102, 13); roomAtkSlider.setBounds   (893,  yKnb, 68, 68);
+        airTailLbl.setBounds   (1042, yBtn + 2, 96, 13); airTailSlider.setBounds   (1056, yKnb, 68, 68);
         return;
     }
 
@@ -3570,12 +3764,13 @@ void ShangriLab2077Editor::layoutControls()
     roomOnBtn.setBounds     (848, 113, 88, 20);
     roomPad.setBounds       (304, 136, 632, 326);
 
-    mic1SelBtn.setBounds (308, 467, 72, 16); mic1GainSlider.setBounds (310, 484, 68, 66); solo1Btn.setBounds (379, 501, 20, 20);
-    mic2SelBtn.setBounds (414, 467, 72, 16); mic2GainSlider.setBounds (416, 484, 68, 66); solo2Btn.setBounds (485, 490, 20, 18); mic2FlipBtn.setBounds (485, 512, 20, 18);
-    mic3SelBtn.setBounds (520, 467, 72, 16); mic3GainSlider.setBounds (522, 484, 68, 66); solo3Btn.setBounds (591, 501, 20, 20);
-    mic4SelBtn.setBounds (626, 467, 72, 16); mic4GainSlider.setBounds (628, 484, 68, 66); solo4Btn.setBounds (697, 490, 20, 18); farFlipBtn.setBounds  (697, 512, 20, 18);
-    pairWidthLbl.setBounds (728, 469, 98, 13); pairWidthSlider.setBounds (742, 484, 68, 66);
-    airTailLbl.setBounds   (834, 469, 98, 13); airTailSlider.setBounds   (848, 484, 68, 66);
+    mic1SelBtn.setBounds (305, 467, 64, 16); mic1GainSlider.setBounds (307, 484, 60, 66); solo1Btn.setBounds (368, 501, 18, 18);
+    mic2SelBtn.setBounds (396, 467, 66, 16); mic2GainSlider.setBounds (399, 484, 60, 66); solo2Btn.setBounds (460, 490, 18, 18); mic2FlipBtn.setBounds (460, 512, 18, 18);
+    mic3SelBtn.setBounds (488, 467, 64, 16); mic3GainSlider.setBounds (490, 484, 60, 66); solo3Btn.setBounds (551, 501, 18, 18);
+    mic4SelBtn.setBounds (578, 467, 64, 16); mic4GainSlider.setBounds (580, 484, 60, 66); solo4Btn.setBounds (641, 490, 18, 18); farFlipBtn.setBounds  (641, 512, 18, 18);
+    pairWidthLbl.setBounds (668, 469, 76, 13); pairWidthSlider.setBounds (676, 484, 60, 66);
+    roomAtkLbl.setBounds   (752, 469, 92, 13); roomAtkSlider.setBounds   (768, 484, 60, 66);
+    airTailLbl.setBounds   (850, 469, 84, 13); airTailSlider.setBounds   (862, 484, 60, 66);
 
     delaySyncBtn.setBounds (1088, 113, 62, 20);
     chamberOnBtn.setBounds (1156, 113, 68, 20);
@@ -3587,8 +3782,13 @@ void ShangriLab2077Editor::layoutControls()
     chPreLbl.setBounds     (990,  384, 96, 13); chPreSlider.setBounds   (998,  399, 80, 88);
     chWidthLbl.setBounds   (1110, 384, 96, 13); chWidthSlider.setBounds (1118, 399, 80, 88);
 
-    eqOnBtn.setBounds      (516, 573, 72, 21);
-    eqModeLbl.setBounds    (38,  596, 84, 12); eqModeBox.setBounds (124, 594, 188, 21);
+    eqSlotMainBtn.setBounds (166, 573, 52, 20);
+    eqSlotMic2Btn.setBounds (222, 573, 62, 20);
+    eqSlotMic3Btn.setBounds (288, 573, 60, 20);
+    eqSlotMic4Btn.setBounds (352, 573, 60, 20);
+    eqSlotInfoLbl.setBounds (416, 573, 94, 20);
+    eqOnBtn.setBounds       (516, 573, 72, 21);
+    eqModeLbl.setBounds     (38,  596, 84, 12); eqModeBox.setBounds (124, 594, 188, 21);
 
     eqHpfLbl.setBounds     (38,  634, 78, 13); eqHpfSlider.setBounds (40,  648, 74, 92);
     for (int b = 0; b < 6; ++b)
