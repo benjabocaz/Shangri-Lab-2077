@@ -1274,6 +1274,7 @@ public:
         smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtk = 1.0f - std::exp (-1.0f / (0.005f * fs));
         duckRel = 1.0f - std::exp (-1.0f / (0.140f * fs));
+        glitchParComp.prepare (sr);
 
         convolverSpec.sampleRate = sr;
         convolverSpec.maximumBlockSize = static_cast<juce::uint32> (maxBlockSize);
@@ -1317,6 +1318,7 @@ public:
         shimmerFbL = shimmerFbR = 0.0f;
         duckEnv = 0.0f;
         metalLfo = 0.0f;
+        glitchParComp.reset();
     }
 
     void loadCustomIR (const juce::File& file)
@@ -1345,7 +1347,8 @@ public:
                   bool enabled, int modeIdx, float sendMix,
                   float decayFb, float timeOrPreMs, float stereoWidth,
                   bool syncToBpm, double hostBpm, float extraPreDelayMs,
-                  bool freezeOn, bool underworldMode = false) noexcept
+                  bool freezeOn, bool underworldMode = false,
+                  bool parCrushOn = false, float parCrushAmt = 0.0f) noexcept
     {
         if (! enabled || sendMix <= 0.001f || feedBuffer.getNumChannels() < 2 || outputBuffer.getNumChannels() < 2)
         {
@@ -1711,8 +1714,10 @@ public:
             }
         }
 
-        // HPF limpio + Auto-Ducking + Ancho estereo + Suma al Master
+        // HPF limpio + Parallel Crush (si PAR ROUTE == Glitch / Ch) + Auto-Ducking + Ancho estereo
         outHpf.processStereoBlock (sL, sR, numSamples);
+        if (parCrushOn && parCrushAmt > 0.001f)
+            glitchParComp.processParallelCrushBlock (sL, sR, numSamples, parCrushAmt);
 
         const float midGain  = 0.5f * sendMix;
         const float effWidth = (mode == 1) ? std::clamp (0.45f + stereoWidth * 0.55f, 0.45f, 1.25f) : stereoWidth;
@@ -1818,6 +1823,7 @@ private:
     int lastModeIdx = -1;
     float lastFdnDecay = -1.0f;
 
+    CyberDynamicsStage glitchParComp;
     juce::dsp::ProcessSpec convolverSpec { 44100.0, 512u, 2u };
     std::unique_ptr<juce::dsp::Convolution> customConvolver;
     std::atomic<bool> customIRLoaded { false };
@@ -1845,9 +1851,11 @@ struct CyberRoomConfig
 
     std::uint8_t soloMask = 0;
     float pairSpread = 1.0f;
+    float roomAttack = 0.0f;
     float roomAirTail = 0.48f;
 
     bool roomParallelCrush = false;
+    bool mainParallelCrush = false;
     float roomParallelAmt  = 0.35f;
 
     double hostBpm = 120.0;
@@ -1905,6 +1913,11 @@ public:
 
         transFastCoeff = 1.0f - std::exp (-1.0f / (0.0018f * fs));
         transSlowCoeff = 1.0f - std::exp (-1.0f / (0.0280f * fs));
+        atkFastCoeff   = 1.0f - std::exp (-1.0f / (0.0015f * fs));
+        atkFastRelCoeff= 1.0f - std::exp (-1.0f / (0.0180f * fs));
+        atkSlowCoeff   = 1.0f - std::exp (-1.0f / (0.0350f * fs));
+        atkSlowRelCoeff= 1.0f - std::exp (-1.0f / (0.1200f * fs));
+        atkDipSmCoeff  = 1.0f - std::exp (-1.0f / (0.0035f * fs));
 
         // Buffer ER calibrado hasta Underworld Subway 42m (pared fondo max ~244 ms -> 265 ms = 128 KB @ 48 kHz)
         const size_t erNeed = std::max<size_t> (128, static_cast<size_t> (sr * 0.265) + 16);
@@ -1935,7 +1948,11 @@ public:
         glitchRack.prepare (sr, maxBlockSize);
 
         roomAmbComp.prepare (sr);
+        mainCoreComp.prepare (sr);
         roomWetCleaner.prepare (sr);
+        mic2Eq.prepare (sr);
+        mic3Eq.prepare (sr);
+        mic4Eq.prepare (sr);
 
         // Capa 2: 3 etapas All-Pass complementarias L vs R para decorrelacion Anti-Comb-Filtering
         farLDecor1.prepare (sr,  310.0f); farLDecor2.prepare (sr,  890.0f); farLDecor3.prepare (sr, 2350.0f);
@@ -1964,6 +1981,9 @@ public:
         subMonoLpL = subMonoLpR = 0.0f;
         ambTransFastL = ambTransFastR = 0.0f;
         ambTransSlowL = ambTransSlowR = 0.0f;
+        atkFastEnv = atkSlowEnv = 0.0f;
+        atkFadePos = atkSmGain = 1.0f;
+        atkArmed = true;
         lfoPhaseL = 0.0f; lfoPhaseR = 1.5707963f;
     }
 
@@ -2005,6 +2025,14 @@ public:
 
     void loadCustomIR (const juce::File& file) { glitchRack.loadCustomIR (file); }
     juce::String getLoadedIRName() const       { return glitchRack.getLoadedIRName(); }
+
+    void updateMicEq (int micIndex012, bool eqOn, int eqMode, float hpfHz, float lpfHz,
+                      const std::array<float, 6>& bandDb)
+    {
+        if (micIndex012 == 0)      mic2Eq.configure (eqOn, eqMode, hpfHz, lpfHz, bandDb);
+        else if (micIndex012 == 1) mic3Eq.configure (eqOn, eqMode, hpfHz, lpfHz, bandDb);
+        else if (micIndex012 == 2) mic4Eq.configure (eqOn, eqMode, hpfHz, lpfHz, bandDb);
+    }
 
     void processCyberRoom (juce::AudioBuffer<float>& buffer,
                            const CyberRoomConfig& cfg,
@@ -2288,8 +2316,18 @@ public:
         const bool doMainStereo = cfg.mainStereo;
         const bool doDeMud      = cfg.deMudOn;
         const bool doParCrush   = cfg.roomParallelCrush && (cfg.roomParallelAmt > 0.001f);
+        const bool doMainPar    = cfg.mainParallelCrush && (cfg.roomParallelAmt > 0.001f) && stand0Active;
         const bool doFreeze     = cfg.freezeOn;
         const int  srcMode      = cfg.sourceIdx;
+
+        const bool doMic2Eq     = stand1Active && mic2Eq.isActive();
+        const bool doMic3Eq     = stand2Active && mic3Eq.isActive();
+        const bool doMic4Eq     = stand3Active && mic4Eq.isActive();
+
+        const float roomAtk     = std::clamp (cfg.roomAttack, 0.0f, 1.0f);
+        const float atkRampSec  = 0.015f + std::pow (roomAtk, 1.30f) * 0.165f;
+        const float atkRampInc  = 1.0f / std::max (16.0f, atkRampSec * fs);
+        const float atkMinGain  = 1.0f - 0.88f * roomAtk;
 
         // Mini-bloques de 64 muestras (vive en cache L1)
         const bool captureMainTap = (mainTapOut != nullptr)
@@ -2303,6 +2341,9 @@ public:
         alignas(16) float mainBufL[kChunk], mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk],  ambBufR[kChunk];
         alignas(16) float subBufL[kChunk],  subBufR[kChunk];
+        alignas(16) float mic2BufL[kChunk], mic2BufR[kChunk];
+        alignas(16) float mic3Buf[kChunk],  mic3PanLG[kChunk], mic3PanRG[kChunk];
+        alignas(16) float mic4Buf[kChunk],  mic4PanLG[kChunk], mic4PanRG[kChunk];
         alignas(16) float fdnInBufL[kChunk],  fdnInBufR[kChunk];
         alignas(16) float fdnOutBufL[kChunk], fdnOutBufR[kChunk];
         alignas(16) float dryRefBuf[kChunk], normBuf[kChunk];
@@ -2496,77 +2537,85 @@ public:
                         hR = monoSub + hiMid - hiSide;
 
                         // En -1 OCT sale por su bus paralelo limpio (inmune a DE-MUD 175 Hz y roomSubHpf)
-                        sSubL = hL * g;
-                        sSubR = hR * g;
-                    }
-                    else if (stand2Mode == 0)
-                    {
-                        // 0: DETUNE (Discord oscuro y ancho, HPF 155 Hz)
-                        const float preDelaySamps = juce::jmap (yDist, 0.0f, 1.0f, 0.004f, 0.038f) * fs;
-                        const float feedL = readFracPtr (erBufL, preDelaySamps);
-                        const float feedR = readFracPtr (erBufR, preDelaySamps);
-                        harmShifter.processStereoSample (feedL, feedR, harmRatioL, harmRatioR, hL, hR);
-
-                        hL = harmHiHpf.processSample (0, hL) + fdnL * (0.26f * yDist);
-                        hR = harmHiHpf.processSample (1, hR) + fdnR * (0.26f * yDist);
-
-                        const float hMid  = 0.5f * (hL + hR);
-                        const float hSide = 0.5f * (hL - hR) * pairW;
-                        aL += (hMid + hSide) * smPanL[1] * g;
-                        aR += (hMid - hSide) * smPanR[1] * g;
-                    }
-                    else if (stand2Mode == 1)
-                    {
-                        // 1: CYBER CHORUS (4 voces en cuadratura — Juno / Dimension Dark, 100% mono-safe!)
-                        const float depthScale = juce::jmap (yDist, 0.0f, 1.0f, 0.45f, 1.25f);
-                        cyberChorus.processStereoSample (srcL, srcR, depthScale, hL, hR);
-
-                        hL = harmHiHpf.processSample (0, hL) + fdnL * (0.22f * yDist);
-                        hR = harmHiHpf.processSample (1, hR) + fdnR * (0.22f * yDist);
-
-                        const float hMid  = 0.5f * (hL + hR);
-                        const float hSide = 0.5f * (hL - hR) * std::max (0.35f, pairW);
-                        aL += (hMid + hSide) * smPanL[1] * g;
-                        aR += (hMid - hSide) * smPanR[1] * g;
+                        if (doMic2Eq)
+                        {
+                            mic2BufL[k] = hL * g;
+                            mic2BufR[k] = hR * g;
+                        }
+                        else
+                        {
+                            sSubL = hL * g;
+                            sSubR = hR * g;
+                        }
                     }
                     else
                     {
-                        // 2: CYBER SLAP (Eco corto estereo de callejon/tunel: 35..135 ms controlado por Y)
-                        const float baseSlapMs = juce::jmap (yDist, 0.0f, 1.0f, 36.0f, 132.0f);
-                        const float offsetMs   = 11.0f * std::clamp (pairW, 0.15f, 1.5f);
-                        const float slapSampsL = (baseSlapMs * 0.001f) * fs;
-                        const float slapSampsR = ((baseSlapMs + offsetMs) * 0.001f) * fs;
+                        if (stand2Mode == 0)
+                        {
+                            const float preDelaySamps = juce::jmap (yDist, 0.0f, 1.0f, 0.004f, 0.038f) * fs;
+                            const float feedL = readFracPtr (erBufL, preDelaySamps);
+                            const float feedR = readFracPtr (erBufR, preDelaySamps);
+                            harmShifter.processStereoSample (feedL, feedR, harmRatioL, harmRatioR, hL, hR);
 
-                        float sTapL = readFracPtr (erBufL, slapSampsL);
-                        float sTapR = readFracPtr (erBufR, slapSampsR);
-                        hL = slapLpf.processSample (0, harmHiHpf.processSample (0, sTapL)) + fdnL * (0.28f * yDist);
-                        hR = slapLpf.processSample (1, harmHiHpf.processSample (1, sTapR)) + fdnR * (0.28f * yDist);
+                            hL = harmHiHpf.processSample (0, hL) + fdnL * (0.26f * yDist);
+                            hR = harmHiHpf.processSample (1, hR) + fdnR * (0.26f * yDist);
+                        }
+                        else if (stand2Mode == 1)
+                        {
+                            const float depthScale = juce::jmap (yDist, 0.0f, 1.0f, 0.45f, 1.25f);
+                            cyberChorus.processStereoSample (srcL, srcR, depthScale, hL, hR);
 
+                            hL = harmHiHpf.processSample (0, hL) + fdnL * (0.22f * yDist);
+                            hR = harmHiHpf.processSample (1, hR) + fdnR * (0.22f * yDist);
+                        }
+                        else
+                        {
+                            const float baseSlapMs = juce::jmap (yDist, 0.0f, 1.0f, 36.0f, 132.0f);
+                            const float offsetMs   = 11.0f * std::clamp (pairW, 0.15f, 1.5f);
+                            const float slapSampsL = (baseSlapMs * 0.001f) * fs;
+                            const float slapSampsR = ((baseSlapMs + offsetMs) * 0.001f) * fs;
+
+                            float sTapL = readFracPtr (erBufL, slapSampsL);
+                            float sTapR = readFracPtr (erBufR, slapSampsR);
+                            hL = slapLpf.processSample (0, harmHiHpf.processSample (0, sTapL)) + fdnL * (0.28f * yDist);
+                            hR = slapLpf.processSample (1, harmHiHpf.processSample (1, sTapR)) + fdnR * (0.28f * yDist);
+                        }
+
+                        const float wEff  = (stand2Mode == 1) ? std::max (0.35f, pairW) : pairW;
                         const float hMid  = 0.5f * (hL + hR);
-                        const float hSide = 0.5f * (hL - hR) * pairW;
-                        aL += (hMid + hSide) * smPanL[1] * g;
-                        aR += (hMid - hSide) * smPanR[1] * g;
+                        const float hSide = 0.5f * (hL - hR) * wEff;
+                        const float out2L = (hMid + hSide) * smPanL[1] * g;
+                        const float out2R = (hMid - hSide) * smPanR[1] * g;
+                        if (doMic2Eq)
+                        {
+                            mic2BufL[k] = out2L;
+                            mic2BufR[k] = out2R;
+                        }
+                        else
+                        {
+                            aL += out2L;
+                            aR += out2R;
+                        }
                     }
                 }
 
                 // ATRIL 3: FAR L (Normal = MicroShift + Sala Lejana L Anti-Comb | FLIP = REVERSE L)
                 if (stand2Active)
                 {
+                    float capL = 0.0f;
+                    float g3   = 0.0f;
                     if (cfg.farFlipped)
                     {
-                        const float g = smGain[2] * 0.90f;
-                        const float rOutL = farReverse.readStandReverse (0, revWinSampsL, invRevWinL, underworld);
-                        aL += rOutL * smPanL[2] * g;
-                        aR += rOutL * smPanR[2] * g;
+                        g3   = smGain[2] * 0.90f;
+                        capL = farReverse.readStandReverse (0, revWinSampsL, invRevWinL, underworld);
                     }
                     else
                     {
-                        const float g = smGain[2] * 0.86f * smDirW[2];
+                        g3 = smGain[2] * 0.86f * smDirW[2];
                         const float yDist = smMicY[2];
                         const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.24f);
                         const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.12f) * smAmbW[2];
 
-                        // Capa 1 + Capa 2: Directo MicroShift (+cents) + HPF + All-Pass 3 etapas L
                         float dirL = farDirHpf.processSample (0, msFarL);
                         const float fAir = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, farAirMaxCoeff);
                         farAirLpL = dirL * (1.0f - fAir) + farAirLpL * fAir;
@@ -2585,33 +2634,41 @@ public:
 
                         float rL = farPhaseHpf.processSample (0, latL + (standErLpL[2] * 0.76f + fdnL * 0.98f) * farAmbW);
 
-                        // Decorrelacion All-Pass complementaria de 3 polos en L (siempre activa en directo+ambiente!)
-                        const float capL = farLDecor3.processSample (
-                                               farLDecor2.processSample (
-                                                   farLDecor1.processSample (dirL * farDirW + rL)));
-                        aL += capL * smPanL[2] * g;
-                        aR += capL * smPanR[2] * g;
+                        capL = farLDecor3.processSample (
+                                   farLDecor2.processSample (
+                                       farLDecor1.processSample (dirL * farDirW + rL)));
+                    }
+
+                    if (doMic3Eq)
+                    {
+                        mic3Buf[k]   = capL;
+                        mic3PanLG[k] = smPanL[2] * g3;
+                        mic3PanRG[k] = smPanR[2] * g3;
+                    }
+                    else
+                    {
+                        aL += capL * smPanL[2] * g3;
+                        aR += capL * smPanR[2] * g3;
                     }
                 }
 
                 // ATRIL 4: FAR R (Normal = MicroShift + Sala Lejana R Anti-Comb | FLIP = REVERSE R)
                 if (stand3Active)
                 {
+                    float capR = 0.0f;
+                    float g4   = 0.0f;
                     if (cfg.farFlipped)
                     {
-                        const float g = smGain[3] * 0.90f;
-                        const float rOutR = farReverse.readStandReverse (1, revWinSampsR, invRevWinR, underworld);
-                        aL += rOutR * smPanL[3] * g;
-                        aR += rOutR * smPanR[3] * g;
+                        g4   = smGain[3] * 0.90f;
+                        capR = farReverse.readStandReverse (1, revWinSampsR, invRevWinR, underworld);
                     }
                     else
                     {
-                        const float g = smGain[3] * 0.86f * smDirW[3];
+                        g4 = smGain[3] * 0.86f * smDirW[3];
                         const float yDist = smMicY[3];
                         const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.24f);
                         const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.12f) * smAmbW[3];
 
-                        // Capa 1 + Capa 2: Directo MicroShift (-cents) + HPF + All-Pass 3 etapas R
                         float dirR = farDirHpf.processSample (1, msFarR);
                         const float fAir = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, farAirMaxCoeff);
                         farAirLpR = dirR * (1.0f - fAir) + farAirLpR * fAir;
@@ -2630,11 +2687,21 @@ public:
 
                         float rR = farPhaseHpf.processSample (1, latR + (standErLpR[3] * 0.76f + fdnR * 0.98f) * farAmbW);
 
-                        const float capR = farRDecor3.processSample (
-                                               farRDecor2.processSample (
-                                                   farRDecor1.processSample (dirR * farDirW + rR)));
-                        aL += capR * smPanL[3] * g;
-                        aR += capR * smPanR[3] * g;
+                        capR = farRDecor3.processSample (
+                                   farRDecor2.processSample (
+                                       farRDecor1.processSample (dirR * farDirW + rR)));
+                    }
+
+                    if (doMic4Eq)
+                    {
+                        mic4Buf[k]   = capR;
+                        mic4PanLG[k] = smPanL[3] * g4;
+                        mic4PanRG[k] = smPanR[3] * g4;
+                    }
+                    else
+                    {
+                        aL += capR * smPanL[3] * g4;
+                        aR += capR * smPanR[3] * g4;
                     }
                 }
 
@@ -2654,6 +2721,106 @@ public:
 
                 erWritePos = (erWritePos + 1) & erMask;
                 if (farRevActive) farReverse.advanceWrite();
+            }
+
+            // Aplicar EQ Grafico 6 Bandas + Lo-Fi Flavor independiente de Atriles 2, 3 y 4 (0% CPU si OFF!)
+            if (doMic2Eq)
+            {
+                mic2Eq.processStereoBlock (mic2BufL, mic2BufR, chunk);
+                if (cfg.mic2Flipped)
+                {
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        subBufL[k] += mic2BufL[k];
+                        subBufR[k] += mic2BufR[k];
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        ambBufL[k] += mic2BufL[k];
+                        ambBufR[k] += mic2BufR[k];
+                    }
+                }
+            }
+
+            if (doMic3Eq)
+            {
+                mic3Eq.processMonoBlock (mic3Buf, chunk);
+                for (int k = 0; k < chunk; ++k)
+                {
+                    const float c = mic3Buf[k];
+                    ambBufL[k] += c * mic3PanLG[k];
+                    ambBufR[k] += c * mic3PanRG[k];
+                }
+            }
+
+            if (doMic4Eq)
+            {
+                mic4Eq.processMonoBlock (mic4Buf, chunk);
+                for (int k = 0; k < chunk; ++k)
+                {
+                    const float c = mic4Buf[k];
+                    ambBufL[k] += c * mic4PanLG[k];
+                    ambBufR[k] += c * mic4PanRG[k];
+                }
+            }
+
+            // PAR CRUSH exclusivo en 1:CORE Mic (deja 2:HARM y 3/4:FAR 100% intactos!)
+            if (doMainPar)
+                mainCoreComp.processParallelCrushBlock (mainBufL, mainBufR, chunk, cfg.roomParallelAmt);
+
+            // STAGE ATTACK: fade-in real sobre Mics 2-4 (ambiente y sub-octava) llegando a 1.000 exacto!
+            if (roomAtk > 0.002f && (anyAmbActive || subFlipActive))
+            {
+                float lFast = atkFastEnv, lSlow = atkSlowEnv;
+                float lPos  = atkFadePos, lGain = atkSmGain;
+                bool  lArm  = atkArmed;
+
+                const float lFAtk = atkFastCoeff, lFRel = atkFastRelCoeff;
+                const float lSAtk = atkSlowCoeff, lSRel = atkSlowRelCoeff;
+                const float lDipC = atkDipSmCoeff, lInc = atkRampInc, lMin = atkMinGain;
+
+                for (int k = 0; k < chunk; ++k)
+                {
+                    const float x = dryRefBuf[k];
+                    lFast += ((x > lFast) ? lFAtk : lFRel) * (x - lFast);
+                    lSlow += ((x > lSlow) ? lSAtk : lSRel) * (x - lSlow);
+
+                    if (lArm)
+                    {
+                        if (lFast > 0.012f && lFast > lSlow * 1.55f + 0.008f)
+                        {
+                            lPos = 0.0f;
+                            lArm = false;
+                        }
+                    }
+                    else if (lFast <= lSlow * 1.12f + 0.004f)
+                    {
+                        lArm = true;
+                    }
+
+                    if (lPos < 1.0f)
+                        lPos = std::min (1.0f, lPos + lInc);
+
+                    const float curve   = lPos * lPos * (3.0f - 2.0f * lPos);
+                    const float targetG = lMin + (1.0f - lMin) * curve;
+                    lGain = (targetG < lGain) ? (lGain + lDipC * (targetG - lGain)) : targetG;
+
+                    if (anyAmbActive)  { ambBufL[k] *= lGain; ambBufR[k] *= lGain; }
+                    if (subFlipActive) { subBufL[k] *= lGain; subBufR[k] *= lGain; }
+                }
+
+                atkFastEnv = lFast; atkSlowEnv = lSlow;
+                atkFadePos = lPos;  atkSmGain  = lGain;
+                atkArmed   = lArm;
+            }
+            else if (roomAtk <= 0.002f)
+            {
+                atkFadePos = 1.0f;
+                atkSmGain  = 1.0f;
+                atkArmed   = true;
             }
 
             if (anyAmbActive)
@@ -2767,11 +2934,13 @@ public:
                                bool enabled, int modeIdx, float sendMix,
                                float decayFb, float timeOrPreMs, float stereoWidth,
                                bool syncToBpm, double hostBpm, float extraPreDelayMs,
-                               bool freezeOn, bool underworldMode = false) noexcept
+                               bool freezeOn, bool underworldMode = false,
+                               bool parCrushOn = false, float parCrushAmt = 0.0f) noexcept
     {
         glitchRack.process (feedBuffer, outputBuffer, scratchBuffer,
                             enabled, modeIdx, sendMix, decayFb, timeOrPreMs, stereoWidth,
-                            syncToBpm, hostBpm, extraPreDelayMs, freezeOn, underworldMode);
+                            syncToBpm, hostBpm, extraPreDelayMs, freezeOn, underworldMode,
+                            parCrushOn, parCrushAmt);
     }
 
 private:
@@ -2783,7 +2952,14 @@ private:
         farLDecor1.reset(); farLDecor2.reset(); farLDecor3.reset();
         farRDecor1.reset(); farRDecor2.reset(); farRDecor3.reset();
         roomAmbComp.reset();
+        mainCoreComp.reset();
         roomWetCleaner.reset();
+        mic2Eq.reset();
+        mic3Eq.reset();
+        mic4Eq.reset();
+        atkFastEnv = atkSlowEnv = 0.0f;
+        atkFadePos = atkSmGain = 1.0f;
+        atkArmed = true;
         mainProxShelf.reset(); farPhaseHpf.reset(); farDirHpf.reset();
         roomLowShelf.reset(); roomMidPeak.reset(); roomHighShelf.reset(); roomAirTailShelf.reset();
         roomBoomDip.reset(); roomSubHpf.reset(); deMudHpf.reset(); deMudDip.reset();
@@ -2847,6 +3023,10 @@ private:
     float transFastCoeff = 0.01f, transSlowCoeff = 0.001f;
     float ambTransFastL = 0.0f, ambTransFastR = 0.0f;
     float ambTransSlowL = 0.0f, ambTransSlowR = 0.0f;
+    float atkFastCoeff = 0.01f, atkFastRelCoeff = 0.001f;
+    float atkSlowCoeff = 0.001f, atkSlowRelCoeff = 0.0002f, atkDipSmCoeff = 0.006f;
+    float atkFastEnv = 0.0f, atkSlowEnv = 0.0f, atkFadePos = 1.0f, atkSmGain = 1.0f;
+    bool  atkArmed = true;
     float smSumNorm = 1.0f;
     bool wasRoomActive = false, wasRevActive = false;
 
@@ -2873,7 +3053,8 @@ private:
     DualReverseStandEngine farReverse;
     CyberGlitchDelayAndShimmer glitchRack;
     CyberWetCleaner roomWetCleaner;
-    CyberDynamicsStage roomAmbComp;
+    CyberDynamicsStage roomAmbComp, mainCoreComp;
+    CyberStandLoFiEq mic2Eq, mic3Eq, mic4Eq;
 
     StereoBiquad mainProxShelf, farPhaseHpf, farDirHpf;
     StereoBiquad roomLowShelf, roomMidPeak, roomHighShelf, roomAirTailShelf;
