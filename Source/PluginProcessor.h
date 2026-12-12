@@ -5,11 +5,12 @@
 #include <array>
 #include <cstdint>
 
-class ShangriLab2077Processor : public juce::AudioProcessor
+class ShangriLab2077Processor : public juce::AudioProcessor,
+                                private juce::AsyncUpdater
 {
 public:
     ShangriLab2077Processor();
-    ~ShangriLab2077Processor() override = default;
+    ~ShangriLab2077Processor() override { cancelPendingUpdate(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -194,6 +195,8 @@ private:
     int lastCompType = -1;
     float lastThresh = -99.0f;
     bool lastScLink = false, lastScFilter = false;
+    void handleAsyncUpdate() override { setLatencySamples (pendingLatencySamples.load (std::memory_order_relaxed)); }
+    std::atomic<int> pendingLatencySamples { 0 };
     bool lastHqMode = true;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShangriLab2077Processor)
