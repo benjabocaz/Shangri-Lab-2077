@@ -1836,7 +1836,7 @@ private:
 struct CyberRoomConfig
 {
     int modeIdx = 1;       // 0: Reverb (100% Wet), 1: Cyber Stage
-    int sourceIdx = 0;     // 0: Vocals, 1: Drums, 2: Synth/Keys, 3: Monitors, 4: Gtr Mono, 5: Gtr Stereo, 6: Bass/808
+    int sourceIdx = 0;     // 0..6 clasicos, 7: Line/Direct, 8-9: FRFR Mono/Stereo, 10: Subway PA, 11: Arcade, 12: Walkie, 13: Boombox
     int roomIdx = 0;       // 0: SURFACE (Neon Alley), 1: HYPER (Underworld Subway)
     bool freezeOn = false;
     bool phaseSafe = true;
@@ -2348,7 +2348,7 @@ public:
         alignas(16) float fdnOutBufL[kChunk], fdnOutBufR[kChunk];
         alignas(16) float dryRefBuf[kChunk], normBuf[kChunk];
 
-        const bool isMonoSrcFold = ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6);
+        const bool isMonoSrcFold = ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6 || srcMode == 8 || srcMode == 10 || srcMode == 11 || srcMode == 12);
 
         for (int offset = 0; offset < numSamples; offset += kChunk)
         {
@@ -2413,7 +2413,7 @@ public:
                 normBuf[k]   = smSumNorm * outGainSign;
 
                 float srcL = dryL, srcR = dryR;
-                if ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6)
+                if (isMonoSrcFold)
                 {
                     srcL = srcR = 0.5f * (dryL + dryR);
                 }
