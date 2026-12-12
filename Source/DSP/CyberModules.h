@@ -1718,6 +1718,7 @@ public:
     }
 
     float getMainCompGrDb() const { return activeGrDb.load (std::memory_order_relaxed); }
+    void  clearGr() noexcept      { activeGrDb.store (0.0f, std::memory_order_relaxed); }
 
     void updateEq (int eqMode, float hpfHz, float lpfHz, const std::array<float, 6>& bandDb)
     {
