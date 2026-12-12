@@ -1225,6 +1225,9 @@ public:
         const float dryMix = 1.0f - wetMix;
         const bool doLink  = stereoLinked;
         const bool doScFlt = scFilterOn;
+        // Rampa suave a 0.00 dB: en THRESHOLD = 0.0 dB (Blank Canvas) OTT Dark queda 100% neutro!
+        const float compEngage = std::clamp (-threshDb / 2.5f, 0.0f, 1.0f);
+        const float darkHiGain = 1.0f - 0.08f * compEngage;
         float maxGr = frameMaxGr;
 
         for (int i = 0; i < numSamples; ++i)
@@ -1237,6 +1240,10 @@ public:
             xover.processSample (0, inL, lowL, midL, hiL);
             xover.processSample (1, inR, lowR, midR, hiR);
 
+            // Senal DRY alineada en fase con el crossover LR2 (0.00 dB plano en cualquier valor de MIX!)
+            const float dryAlignedL = lowL - midL + hiL;
+            const float dryAlignedR = lowR - midR + hiR;
+
             std::array<float, 3> bL { lowL, midL, hiL };
             std::array<float, 3> bR { lowR, midR, hiR };
 
@@ -1245,7 +1252,7 @@ public:
             for (size_t b = 0; b < 3; ++b)
             {
                 const bool lowProt = (b == 0 && doScFlt);
-                const float downThresh = threshDb + bandTrimDb[b] + (lowProt ? 4.0f : 0.0f);
+                const float downThresh = threshDb + bandTrimDb[b] * compEngage + (lowProt ? 4.0f : 0.0f);
                 const float upThresh   = downThresh - 10.0f;
 
                 auto calcGainDb = [&] (float level) noexcept -> float
@@ -1265,17 +1272,17 @@ public:
                     if (over > 0.0f)
                     {
                         const float ratio = lowProt ? 2.8f : 4.8f;
-                        deltaDb -= over * (1.0f - 1.0f / ratio);
+                        deltaDb -= over * (1.0f - 1.0f / ratio) * compEngage;
                     }
-                    if (! lowProt && db < upThresh && db > -56.0f)
+                    if (! lowProt && compEngage > 0.001f && db < upThresh && db > -56.0f)
                     {
                         const float under = upThresh - db;
                         const float gate  = std::clamp ((db + 56.0f) / 10.0f, 0.0f, 1.0f);
-                        deltaDb += std::min (under * 0.44f, maxUpBoostDb[b]) * gate;
+                        deltaDb += std::min (under * 0.44f, maxUpBoostDb[b]) * gate * compEngage;
                     }
                     float makeup = std::clamp ((-downThresh - 8.0f) * 0.36f, 0.0f, 10.0f);
                     if (lowProt) makeup *= 0.60f;
-                    return deltaDb + makeup;
+                    return deltaDb + makeup * compEngage;
                 };
 
                 if (doLink)
@@ -1317,27 +1324,31 @@ public:
                 }
             }
 
-            // Recombinacion LR2 + ligero acento dark (-0.7 dB en high band)
-            float compL = bL[0] - bL[1] + bL[2] * 0.92f;
-            float compR = bR[0] - bR[1] + bR[2] * 0.92f;
+            // Recombinacion LR2 + ligero acento dark (-0.7 dB en high band escalado por compEngage)
+            float compL = bL[0] - bL[1] + bL[2] * darkHiGain;
+            float compR = bR[0] - bR[1] + bR[2] * darkHiGain;
 
-            const float inEnergy   = 0.5f * (inL * inL + inR * inR);
+            const float inEnergy   = 0.5f * (dryAlignedL * dryAlignedL + dryAlignedR * dryAlignedR);
             const float postEnergy = 0.5f * (compL * compL + compR * compR);
             preRmsSq  += agcRmsCoeff * (inEnergy   - preRmsSq);
             postRmsSq += agcRmsCoeff * (postEnergy - postRmsSq);
 
             const float preRms = std::sqrt (std::max (0.0f, preRmsSq));
-            if (preRms > 0.0063f)
+            if (compEngage <= 0.001f)
+            {
+                autoTrimDb += agcSmCoeff * (0.0f - autoTrimDb);
+            }
+            else if (preRms > 0.0063f)
             {
                 const float postRms  = std::sqrt (std::max (0.0f, postRmsSq));
-                const float ratioDb  = CyberDspFast::fastGainToDb ((preRms + 1.0e-6f) / (postRms + 1.0e-6f)) + 0.4f;
+                const float ratioDb  = CyberDspFast::fastGainToDb ((preRms + 1.0e-6f) / (postRms + 1.0e-6f)) + 0.4f * compEngage;
                 const float wantTrim = std::clamp (ratioDb, -2.5f, 12.5f);
                 autoTrimDb += agcSmCoeff * (wantTrim - autoTrimDb);
             }
 
             const float trimLin = CyberDspFast::fastDbToGain (autoTrimDb);
-            L[i] = inL * dryMix + (compL * trimLin) * wetMix;
-            R[i] = inR * dryMix + (compR * trimLin) * wetMix;
+            L[i] = dryAlignedL * dryMix + (compL * trimLin) * wetMix;
+            R[i] = dryAlignedR * dryMix + (compR * trimLin) * wetMix;
 
             if (maxBandGr > maxGr) maxGr = maxBandGr;
         }
