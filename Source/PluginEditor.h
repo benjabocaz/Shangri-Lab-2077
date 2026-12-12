@@ -123,6 +123,27 @@ private:
 };
 
 //==============================================================================
+// CyberSlotTabButton (Selector MAIN | 2:HARM | 3:FAR L | 4:FAR R con LED activo)
+//==============================================================================
+class CyberSlotTabButton : public juce::Button
+{
+public:
+    explicit CyberSlotTabButton (const juce::String& name) : juce::Button (name)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setSelected (bool sel)      { if (selected != sel)     { selected = sel;     repaint(); } }
+    void setModuleActive (bool act)  { if (moduleActive != act) { moduleActive = act; repaint(); } }
+
+    void paintButton (juce::Graphics& g, bool isOver, bool isDown) override;
+
+private:
+    bool selected = false;
+    bool moduleActive = false;
+};
+
+//==============================================================================
 // CyberVuMeter (Caratula 2x pre-renderizada + pausa GPU cuando esta oculto)
 //==============================================================================
 class CyberVuMeter : public juce::Component, private juce::Timer
@@ -302,6 +323,9 @@ private:
     void updateModeVisuals (int modeIdx);
     void updateFlipButtonsUI();
     void updateDelayTimeFormatting();
+    void setActiveEqSlot (int slotIdx);
+    void updateEqSlotButtonsUI();
+    void mirrorEqParamIfLinked (const juce::String& suffix, float plainVal);
     void setViewMode (CyberViewMode nextMode);
     void updateViewModeButtonsUI();
     void updateRackStageStatusUI();
@@ -328,6 +352,8 @@ private:
     std::atomic<float>* pFarFlipped = nullptr;
     std::atomic<float>* pDelaySync = nullptr;
     std::atomic<float>* pChamberType = nullptr;
+    std::atomic<float>* pEqOn = nullptr;
+    std::array<std::atomic<float>*, 3> pMicEqOn {};
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     CyberViewMode viewMode = CyberViewMode::Studio;
@@ -344,6 +370,10 @@ private:
     bool sourcePopupWasActive = false;
     int sourceGraceTicks = 0;
     int linkedFarPartnerIdx = -1;
+    int activeEqSlot = 0; // 0: MAIN, 1: 2:HARM, 2: 3:FAR L, 3: 4:FAR R
+    bool isSwitchingEqSlot = false;
+    bool syncingLinkedEq = false;
+    std::array<bool, 4> lastEqOnUi { true, false, false, false };
     int lastModeIdx = -1;
     bool lastHqBtnState = true;
     bool lastMic2Flip = false;
@@ -403,6 +433,11 @@ private:
     juce::ToggleButton roomOnBtn     { "STAGE ON" };
     juce::ToggleButton delaySyncBtn  { "SYNC" };
     juce::ToggleButton chamberOnBtn  { "ON" };
+    CyberSlotTabButton eqSlotMainBtn { "MAIN" };
+    CyberSlotTabButton eqSlotMic2Btn { "2:HARM" };
+    CyberSlotTabButton eqSlotMic3Btn { "3:FAR L" };
+    CyberSlotTabButton eqSlotMic4Btn { "4:FAR R" };
+    juce::Label        eqSlotInfoLbl;
     juce::ToggleButton eqOnBtn       { "EQ ON" };
     juce::ToggleButton compOnBtn     { "DYN ON" };
     juce::ToggleButton compScLinkBtn { "SC LINK" };
@@ -420,7 +455,7 @@ private:
 
     juce::Slider bitcrushSlider, warbleSlider, inGainSlider, driveSlider;
     juce::Slider mic1GainSlider, mic2GainSlider, mic3GainSlider, mic4GainSlider;
-    juce::Slider pairWidthSlider, airTailSlider;
+    juce::Slider pairWidthSlider, roomAtkSlider, airTailSlider;
     juce::Slider chMixSlider, chDecaySlider, chPreSlider, chWidthSlider;
     juce::Slider eqHpfSlider, eqLpfSlider;
     std::array<juce::Slider, 6> eqBandSliders;
@@ -428,7 +463,7 @@ private:
     juce::Slider compThreshSlider, compMixSlider, parAmtSlider, outGainSlider;
 
     juce::Label bitcrushLbl, warbleLbl, inGainLbl, driveLbl;
-    juce::Label pairWidthLbl, airTailLbl;
+    juce::Label pairWidthLbl, roomAtkLbl, airTailLbl;
     juce::Label chMixLbl, chDecayLbl, chPreLbl, chWidthLbl;
     juce::Label eqHpfLbl, eqLpfLbl;
     juce::Label compThreshLbl, compMixLbl, parAmtLbl, outGainLbl;
@@ -447,7 +482,7 @@ private:
 
     std::unique_ptr<SliderAtt> bitcrushAtt, warbleAtt, inGainAtt, driveAtt;
     std::unique_ptr<SliderAtt> mic1GainAtt, mic2GainAtt, mic3GainAtt, mic4GainAtt;
-    std::unique_ptr<SliderAtt> pairWidthAtt, airTailAtt;
+    std::unique_ptr<SliderAtt> pairWidthAtt, roomAtkAtt, airTailAtt;
     std::unique_ptr<SliderAtt> chMixAtt, chDecayAtt, chPreAtt, chWidthAtt;
     std::unique_ptr<SliderAtt> eqHpfAtt, eqLpfAtt;
     std::array<std::unique_ptr<SliderAtt>, 6> eqBandAtts;
