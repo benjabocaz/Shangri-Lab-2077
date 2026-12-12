@@ -107,8 +107,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "mic2HarmMode", "Stand 2 Mode", juce::StringArray { "DETUNE (Discord)", "CYBER CHORUS", "CYBER SLAP" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "driveMode", "Cyber Drive Mode", juce::StringArray { "Wavefolder", "Industrial Fuzz", "Dark VHS Tape" }, 2));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("driveAmount", "Cyber Drive", 0.0f, 1.0f, 0.24f));
+        "driveMode", "Cyber Drive Mode", juce::StringArray { "Neon Fold (Synth)", "Cyber Fuzz (Grit)", "VHS Chrome (Dark)" }, 2));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("driveAmount", "Cyber Drive", 0.0f, 1.0f, 0.00f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("inputGain",   "Input (dB)", -18.0f, 18.0f, 0.0f));
 
     // Centro: 3D CYBER STAGE + FREEZE + FLIP (Atril 2 -> -1 OCT | Atriles 3+4 -> REVERSE)
@@ -121,25 +121,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread",  "Harm / Wide", 0.0f, 1.5f, 1.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Air / Tail",  0.0f, 1.0f, 0.48f));
 
-    // 4 Atriles: 1:CORE, 2:HARM (DETUNE/CHORUS/SLAP | FLIP=-1 OCT), 3:FAR L (FLIP=REV L), 4:FAR R (FLIP=REV R)
+    // 4 Atriles: Default Blank Canvas (1:CORE 1.00 + 3/4:FAR sutiles 0.18, 2:HARM en 0.00)
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1X",    "Core X",     -1.0f, 1.0f,  0.00f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Y",    "Core Y",      0.0f, 1.0f,  0.16f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Gain", "Core Level",  0.0f, 1.5f,  1.00f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2X",    "Stand 2 X",     -1.0f, 1.0f,  0.00f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Y",    "Stand 2 Y",      0.0f, 1.0f,  0.45f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "Stand 2 Level",  0.0f, 1.5f,  0.26f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "Stand 2 Level",  0.0f, 1.5f,  0.00f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3X",    "Far L X",     -1.0f, 1.0f, -0.58f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Y",    "Far L Y",      0.0f, 1.0f,  0.65f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Far L Level",  0.0f, 1.5f,  0.30f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Far L Level",  0.0f, 1.5f,  0.18f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4X",    "Far R X",     -1.0f, 1.0f,  0.58f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y",    "Far R Y",      0.0f, 1.0f,  0.65f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Far R Level",  0.0f, 1.5f,  0.30f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Far R Level",  0.0f, 1.5f,  0.18f));
 
-    // Rack Derecho: GLITCH & SHIMMER (v1.1: Octave Shimmer Delay reemplaza Crystallizer!)
-    p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Glitch / Shimmer Power", true));
+    // Rack Derecho: GLITCH & SHIMMER (OFF en Blank Canvas -> 0% CPU!)
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Glitch / Shimmer Power", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("delaySync", "BPM Sync", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "chamberType", "Glitch / Shimmer Mode", juce::StringArray {
@@ -158,8 +158,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterBool> ("eqOn", "Lo-Fi EQ Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "eqMode", "Lo-Fi EQ Flavor", juce::StringArray {
-            "Clean 2077", "Cassette", "12-Bit DAC", "Broken Radio"
-        }, 1));
+            "Clean 2077 (Flat)", "Cassette (Warm)", "12-Bit DAC (Crunch)", "Broken Radio (Mid)"
+        }, 0));
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
         "eqHpf", "HPF (Hz)", juce::NormalisableRange<float> (20.0f, 1200.0f, 1.0f, 0.35f), 20.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -180,9 +180,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLab2077Processor::cre
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compOn", "Dynamics Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "compType", "Dynamics Mode", juce::StringArray {
-            "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer"
+            "OTT Dark (3-Band)", "VCA Smash (Bus)", "Gate / Slicer (Chop)"
         }, 0));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -48.0f, 0.0f, -18.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -48.0f, 0.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix",    "Dynamics Mix",     0.0f, 1.0f,   0.50f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScLink",   "SC Stereo Link", true));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("compScFilter", "SC HPF Filter",  false));
@@ -246,10 +246,21 @@ void ShangriLab2077Processor::prepareToPlay (double sampleRate, int samplesPerBl
     lastHqMode = hqMode;
     setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
 
+    silentSamplesCount = 0;
+    isSleeping = false;
     updateFiltersAndChain (true);
 }
 
-void ShangriLab2077Processor::releaseResources() {}
+void ShangriLab2077Processor::releaseResources()
+{
+    acousticEngine.reset();
+    consoleChain.reset();
+    cyberFxMain.reset();
+    cyberFxChamber.reset();
+    sourceVoicing.reset();
+    silentSamplesCount = 0;
+    isSleeping = false;
+}
 
 bool ShangriLab2077Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -453,6 +464,43 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
 
+    const bool hqMode = loadParam (pHqMode) >= 0.5f;
+    if (hqMode != lastHqMode)
+    {
+        lastHqMode = hqMode;
+        setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
+        isSleeping = false;
+        silentSamplesCount = 0;
+    }
+
+    // Smart Auto-Sleep detector (-100 dBFS = 1e-5; jamas duerme mientras FREEZE sostiene un pad infinito!)
+    const bool freezeActive = (loadParam (pRoomOn) >= 0.5f) && (loadParam (pFreezeOn) >= 0.5f);
+    float maxInAbs = 0.0f;
+    const int scanCh = std::min (2, buffer.getNumChannels());
+    for (int ch = 0; ch < scanCh; ++ch)
+    {
+        const auto* rPtr = buffer.getReadPointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float a = std::abs (rPtr[i]);
+            if (a > maxInAbs) maxInAbs = a;
+        }
+    }
+
+    if (maxInAbs > 1.0e-5f || freezeActive || needsFilterRefresh.load (std::memory_order_acquire))
+    {
+        isSleeping = false;
+        silentSamplesCount = 0;
+    }
+
+    if (maxInAbs <= 1.0e-5f && ! freezeActive && isSleeping)
+    {
+        buffer.clear();
+        outputVuDb.store (-60.0f, std::memory_order_relaxed);
+        consoleChain.clearGr();
+        return;
+    }
+
     if (getTotalNumInputChannels() == 1 && buffer.getNumChannels() >= 2)
         buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
 
@@ -461,14 +509,8 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
     if (smoothedInGain.isSmoothing() || std::abs (targetInGain - 1.0f) > 1.0e-5f)
         smoothedInGain.applyGain (buffer, numSamples);
 
-    const bool hqMode = loadParam (pHqMode) >= 0.5f;
-    if (hqMode != lastHqMode)
-    {
-        lastHqMode = hqMode;
-        setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
-    }
-
-    updateFiltersAndChain (false);
+    const bool forceRefresh = needsFilterRefresh.exchange (false, std::memory_order_acq_rel);
+    updateFiltersAndChain (forceRefresh);
 
     if (buffer.getNumChannels() >= 2)
     {
@@ -571,7 +613,8 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
     constexpr float invSoftHead = 1.0f / softHead;
 
     const int numCh = std::min (2, buffer.getNumChannels());
-    float sumSqL = 0.0f, sumSqR = 0.0f;
+    float sumSqL = 0.0f, sumSqR = 0.0f, maxOutAbs = 0.0f;
+    const bool doMonoCheck = monoCheckAtomic.load (std::memory_order_relaxed);
 
     if (numCh == 2)
     {
@@ -585,9 +628,7 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
             {
                 const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axL - softThresh) * invSoftHead);
                 xL = (xL >= 0.0f) ? sh : -sh;
-                dataL[i] = xL;
             }
-            sumSqL += xL * xL;
 
             float xR = dataR[i];
             const float axR = std::abs (xR);
@@ -595,8 +636,22 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
             {
                 const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axR - softThresh) * invSoftHead);
                 xR = (xR >= 0.0f) ? sh : -sh;
-                dataR[i] = xR;
             }
+
+            if (doMonoCheck)
+            {
+                const float mono = 0.5f * (xL + xR);
+                xL = mono;
+                xR = mono;
+            }
+
+            dataL[i] = xL;
+            dataR[i] = xR;
+
+            const float oL = std::abs (xL), oR = std::abs (xR);
+            if (oL > maxOutAbs) maxOutAbs = oL;
+            if (oR > maxOutAbs) maxOutAbs = oR;
+            sumSqL += xL * xL;
             sumSqR += xR * xR;
         }
     }
@@ -613,6 +668,7 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
                 xL = (xL >= 0.0f) ? sh : -sh;
                 dataL[i] = xL;
             }
+            if (axL > maxOutAbs) maxOutAbs = axL;
             sumSqL += xL * xL;
         }
     }
@@ -620,6 +676,17 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const float invN = 1.0f / static_cast<float> (numSamples);
     const float rms = 0.5f * (std::sqrt (sumSqL * invN) + std::sqrt (sumSqR * invN));
     outputVuDb.store (CyberDspFast::fastGainToDb (rms + 1e-6f), std::memory_order_relaxed);
+
+    if (maxInAbs <= 1.0e-5f && maxOutAbs <= 1.5e-5f && ! freezeActive)
+    {
+        silentSamplesCount += numSamples;
+        if (silentSamplesCount >= static_cast<int> (currentSampleRate * 1.2))
+            isSleeping = true;
+    }
+    else
+    {
+        silentSamplesCount = 0;
+    }
 }
 
 juce::AudioProcessorEditor* ShangriLab2077Processor::createEditor()
@@ -649,8 +716,140 @@ void ShangriLab2077Processor::setStateInformation (const void* data, int sizeInB
                 acousticEngine.loadCustomIR (irFile);
         }
 
-        updateFiltersAndChain (true);
+        monoCheckAtomic.store (static_cast<bool> (apvts.state.getProperty ("monoCheck", false)), std::memory_order_relaxed);
+        abInitialized = false;
+        activeAbSlot  = 0;
+
+        silentSamplesCount = 0;
+        isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
+        needsFilterRefresh.store (true, std::memory_order_release);
     }
+}
+
+void ShangriLab2077Processor::selectAbSlot (int slotIdx)
+{
+    const int target = (slotIdx == 1) ? 1 : 0;
+    if (! abInitialized)
+    {
+        abSlots[0] = apvts.copyState();
+        abSlots[1] = apvts.copyState();
+        abInitialized = true;
+    }
+
+    if (target == activeAbSlot)
+        return;
+
+    const auto curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto curMono  = apvts.state.getProperty ("monoCheck", false);
+    const auto curLock  = apvts.state.getProperty ("ioLock", false);
+
+    abSlots[static_cast<size_t> (activeAbSlot)] = apvts.copyState();
+    activeAbSlot = target;
+
+    auto nextState = abSlots[static_cast<size_t> (activeAbSlot)].createCopy();
+    if (nextState.isValid())
+    {
+        nextState.setProperty ("uiScale",   curScale, nullptr);
+        nextState.setProperty ("monoCheck", curMono,  nullptr);
+        nextState.setProperty ("ioLock",    curLock,  nullptr);
+        apvts.replaceState (nextState);
+
+        silentSamplesCount = 0;
+        isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
+        needsFilterRefresh.store (true, std::memory_order_release);
+    }
+}
+
+void ShangriLab2077Processor::copyActiveAbToOther()
+{
+    if (! abInitialized)
+    {
+        abSlots[0] = apvts.copyState();
+        abSlots[1] = apvts.copyState();
+        abInitialized = true;
+    }
+    const int other = 1 - activeAbSlot;
+    abSlots[static_cast<size_t> (other)] = apvts.copyState();
+}
+
+juce::File ShangriLab2077Processor::getPresetsRootFolder()
+{
+#if JUCE_MAC
+    auto root = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                    .getChildFile ("Library/Audio/Presets/Ben Bocaz Audio/Shangri-Lab 2077");
+#else
+    auto root = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                    .getChildFile ("Ben Bocaz Audio/Shangri-Lab 2077/Presets");
+#endif
+    return root;
+}
+
+bool ShangriLab2077Processor::savePresetToFile (const juce::File& file)
+{
+    auto state = apvts.copyState();
+    state.removeProperty ("uiScale", nullptr);
+    state.removeProperty ("monoCheck", nullptr);
+    state.removeProperty ("ioLock", nullptr);
+    state.removeProperty ("currentPreset", nullptr);
+    state.removeProperty ("currentPresetPath", nullptr);
+    state.setProperty ("pluginName", "Shangri-Lab 2077", nullptr);
+    state.setProperty ("presetFormatVersion", 2, nullptr);
+
+    if (auto xml = state.createXml())
+    {
+        file.getParentDirectory().createDirectory();
+        return xml->writeTo (file);
+    }
+    return false;
+}
+
+bool ShangriLab2077Processor::loadPresetFromFile (const juce::File& file, bool keepIoGains)
+{
+    if (! file.existsAsFile()) return false;
+    auto xml = juce::XmlDocument::parse (file);
+    if (! xml || ! xml->hasTagName (apvts.state.getType()))
+        return false;
+
+    const float savedIn  = loadParam (pInputGain);
+    const float savedOut = loadParam (pOutputGain);
+    const auto  curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto  curMono  = apvts.state.getProperty ("monoCheck", false);
+    const auto  curLock  = apvts.state.getProperty ("ioLock", false);
+    const auto  curSnap  = apvts.state.getProperty ("snapCenter", true);
+
+    auto nextState = juce::ValueTree::fromXml (*xml);
+    nextState.setProperty ("uiScale",   curScale, nullptr);
+    nextState.setProperty ("monoCheck", curMono,  nullptr);
+    nextState.setProperty ("ioLock",    curLock,  nullptr);
+    if (! nextState.hasProperty ("snapCenter"))
+        nextState.setProperty ("snapCenter", curSnap, nullptr);
+    nextState.setProperty ("currentPresetPath", file.getFullPathName(), nullptr);
+
+    apvts.replaceState (nextState);
+
+    if (keepIoGains)
+    {
+        if (auto* pIn = apvts.getParameter ("inputGain"))
+            pIn->setValueNotifyingHost (pIn->convertTo0to1 (savedIn));
+        if (auto* pOut = apvts.getParameter ("outputGain"))
+            pOut->setValueNotifyingHost (pOut->convertTo0to1 (savedOut));
+    }
+
+    const juce::String irPath = apvts.state.getProperty ("customIRPath").toString();
+    if (irPath.isNotEmpty())
+    {
+        const juce::File irFile (irPath);
+        if (irFile.existsAsFile())
+            acousticEngine.loadCustomIR (irFile);
+    }
+
+    silentSamplesCount = 0;
+    isSleeping = false;
+    stateRevision.fetch_add (1, std::memory_order_relaxed);
+    needsFilterRefresh.store (true, std::memory_order_release);
+    return true;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
