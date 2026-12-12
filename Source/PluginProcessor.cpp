@@ -282,7 +282,9 @@ void ShangriLab2077Processor::prepareToPlay (double sampleRate, int samplesPerBl
 
     const bool hqMode = loadParam (pHqMode) >= 0.5f;
     lastHqMode = hqMode;
-    setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
+    const int initLat = hqMode ? consoleChain.getOversampledLatencySamples() : 0;
+    pendingLatencySamples.store (initLat, std::memory_order_relaxed);
+    setLatencySamples (initLat);
 
     silentSamplesCount = 0;
     isSleeping = false;
@@ -414,7 +416,7 @@ void ShangriLab2077Processor::processRoomStage (juce::AudioBuffer<float>& buffer
     cfg.roomIdx           = static_cast<int> (loadParam (pRoom));
     cfg.freezeOn          = loadParam (pFreezeOn) >= 0.5f;
     cfg.phaseSafe         = loadParam (pPhaseAlign) >= 0.5f;
-    cfg.phaseInvert       = loadParam (pPhaseInvert) >= 0.5f;
+    cfg.phaseInvert       = false; // Polaridad aplicada globalmente en salida (STAGE ON y OFF)
     cfg.mainStereo        = loadParam (pMainStereo) >= 0.5f;
     cfg.deMudOn           = loadParam (pRoomDeMud) >= 0.5f;
     cfg.mic2HarmMode      = static_cast<int> (loadParam (pMic2HarmMode));
@@ -539,7 +541,8 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
     if (hqMode != lastHqMode)
     {
         lastHqMode = hqMode;
-        setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
+        pendingLatencySamples.store (hqMode ? consoleChain.getOversampledLatencySamples() : 0, std::memory_order_relaxed);
+        triggerAsyncUpdate();
         isSleeping = false;
         silentSamplesCount = 0;
     }
@@ -589,20 +592,16 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
         const int modeIdx       = static_cast<int> (loadParam (pMode));
         const int order         = static_cast<int> (loadParam (pChainOrder));
         const bool roomOn       = loadParam (pRoomOn) >= 0.5f;
-        const bool phaseOk      = loadParam (pPhaseAlign) >= 0.5f;
         const bool fxOn         = loadParam (pCyberFxOn) >= 0.5f;
         const int  fxRoute      = static_cast<int> (loadParam (pCyberFxRoute)); // 0: Pre, 1: Post, 2: Wet Only
         const float fxCrush     = loadParam (pBitcrushAmt);
         const float fxWarble    = loadParam (pWarbleAmt);
-        const std::uint8_t mask = soloMask.load (std::memory_order_relaxed);
         const bool chamberActive = (loadParam (pChamberOn) >= 0.5f)
                                    && (loadParam (pChamberMix) > 0.001f);
 
         if (chamberActive && (dryTapBuffer.getNumChannels() < 2 || dryTapBuffer.getNumSamples() < numSamples))
             dryTapBuffer.setSize (2, numSamples, false, false, true);
 
-        (void) phaseOk;
-        (void) mask;
 
         // En Cyber Stage con Stage ON, Glitch & Shimmer se alimenta del tap limpio de 1:CORE
         // (post-EQ/Comp/Drive + nivel/distancia/solo de 1:CORE, sin barro de los atriles 2/3/4).
@@ -685,7 +684,8 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     const int numCh = std::min (2, buffer.getNumChannels());
     float sumSqL = 0.0f, sumSqR = 0.0f, maxOutAbs = 0.0f;
-    const bool doMonoCheck = monoCheckAtomic.load (std::memory_order_relaxed);
+    const bool  doMonoCheck  = monoCheckAtomic.load (std::memory_order_relaxed);
+    const float polaritySign = (loadParam (pPhaseInvert) >= 0.5f) ? -1.0f : 1.0f;
 
     if (numCh == 2)
     {
@@ -693,7 +693,7 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
         auto* dataR = buffer.getWritePointer (1);
         for (int i = 0; i < numSamples; ++i)
         {
-            float xL = dataL[i];
+            float xL = dataL[i] * polaritySign;
             const float axL = std::abs (xL);
             if (axL > softThresh)
             {
@@ -701,7 +701,7 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
                 xL = (xL >= 0.0f) ? sh : -sh;
             }
 
-            float xR = dataR[i];
+            float xR = dataR[i] * polaritySign;
             const float axR = std::abs (xR);
             if (axR > softThresh)
             {
@@ -731,21 +731,24 @@ void ShangriLab2077Processor::processBlock (juce::AudioBuffer<float>& buffer, ju
         auto* dataL = buffer.getWritePointer (0);
         for (int i = 0; i < numSamples; ++i)
         {
-            float xL = dataL[i];
+            float xL = dataL[i] * polaritySign;
             const float axL = std::abs (xL);
             if (axL > softThresh)
             {
                 const float sh = softThresh + softHead * CyberDspFast::fastTanh ((axL - softThresh) * invSoftHead);
                 xL = (xL >= 0.0f) ? sh : -sh;
-                dataL[i] = xL;
             }
-            if (axL > maxOutAbs) maxOutAbs = axL;
+            dataL[i] = xL;
+            const float oL = std::abs (xL);
+            if (oL > maxOutAbs) maxOutAbs = oL;
             sumSqL += xL * xL;
         }
     }
 
     const float invN = 1.0f / static_cast<float> (numSamples);
-    const float rms = 0.5f * (std::sqrt (sumSqL * invN) + std::sqrt (sumSqR * invN));
+    const float rms  = (numCh == 2)
+        ? 0.5f * (std::sqrt (sumSqL * invN) + std::sqrt (sumSqR * invN))
+        : std::sqrt (sumSqL * invN);
     outputVuDb.store (CyberDspFast::fastGainToDb (rms + 1e-6f), std::memory_order_relaxed);
 
     if (maxInAbs <= 1.0e-5f && maxOutAbs <= 1.5e-5f && ! freezeActive)
@@ -791,8 +794,6 @@ void ShangriLab2077Processor::setStateInformation (const void* data, int sizeInB
         abInitialized = false;
         activeAbSlot  = 0;
 
-        silentSamplesCount = 0;
-        isSleeping = false;
         stateRevision.fetch_add (1, std::memory_order_relaxed);
         needsFilterRefresh.store (true, std::memory_order_release);
     }
@@ -812,6 +813,7 @@ void ShangriLab2077Processor::selectAbSlot (int slotIdx)
         return;
 
     const auto curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto curView  = apvts.state.getProperty ("viewMode", 1);
     const auto curMono  = apvts.state.getProperty ("monoCheck", false);
     const auto curLock  = apvts.state.getProperty ("ioLock", false);
 
@@ -822,12 +824,18 @@ void ShangriLab2077Processor::selectAbSlot (int slotIdx)
     if (nextState.isValid())
     {
         nextState.setProperty ("uiScale",   curScale, nullptr);
+        nextState.setProperty ("viewMode",  curView,  nullptr);
         nextState.setProperty ("monoCheck", curMono,  nullptr);
         nextState.setProperty ("ioLock",    curLock,  nullptr);
         apvts.replaceState (nextState);
 
-        silentSamplesCount = 0;
-        isSleeping = false;
+        const juce::String irPath = apvts.state.getProperty ("customIRPath").toString();
+        if (irPath.isNotEmpty())
+        {
+            const juce::File irFile (irPath);
+            if (irFile.existsAsFile())
+                acousticEngine.loadCustomIR (irFile);
+        }
         stateRevision.fetch_add (1, std::memory_order_relaxed);
         needsFilterRefresh.store (true, std::memory_order_release);
     }
@@ -861,6 +869,7 @@ bool ShangriLab2077Processor::savePresetToFile (const juce::File& file)
 {
     auto state = apvts.copyState();
     state.removeProperty ("uiScale", nullptr);
+    state.removeProperty ("viewMode", nullptr);
     state.removeProperty ("monoCheck", nullptr);
     state.removeProperty ("ioLock", nullptr);
     state.removeProperty ("currentPreset", nullptr);
@@ -886,12 +895,14 @@ bool ShangriLab2077Processor::loadPresetFromFile (const juce::File& file, bool k
     const float savedIn  = loadParam (pInputGain);
     const float savedOut = loadParam (pOutputGain);
     const auto  curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto  curView  = apvts.state.getProperty ("viewMode", 1);
     const auto  curMono  = apvts.state.getProperty ("monoCheck", false);
     const auto  curLock  = apvts.state.getProperty ("ioLock", false);
     const auto  curSnap  = apvts.state.getProperty ("snapCenter", true);
 
     auto nextState = juce::ValueTree::fromXml (*xml);
     nextState.setProperty ("uiScale",   curScale, nullptr);
+    nextState.setProperty ("viewMode",  curView,  nullptr);
     nextState.setProperty ("monoCheck", curMono,  nullptr);
     nextState.setProperty ("ioLock",    curLock,  nullptr);
     if (! nextState.hasProperty ("snapCenter"))
@@ -916,8 +927,6 @@ bool ShangriLab2077Processor::loadPresetFromFile (const juce::File& file, bool k
             acousticEngine.loadCustomIR (irFile);
     }
 
-    silentSamplesCount = 0;
-    isSleeping = false;
     stateRevision.fetch_add (1, std::memory_order_relaxed);
     needsFilterRefresh.store (true, std::memory_order_release);
     return true;
