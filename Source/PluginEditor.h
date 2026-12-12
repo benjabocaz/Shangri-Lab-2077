@@ -5,11 +5,19 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <vector>
+
+enum class CyberViewMode : int
+{
+    Rack   = 0,
+    Studio = 1,
+    Stage  = 2
+};
 
 //==============================================================================
 // Cache compartido en RAM (1 copia para todas las instancias abiertas):
-// Salas, Mics (Alley + Subway con recorte automatico .jpg), Perillas 2x,
-// Caratulas VU Neon 2x, Fondo del Chasis 2x y Fondo 2x del Stage.
+// Lazy Loading de las 2 dimensiones y 7 fuentes (~70% menos RAM UI!),
+// Perillas 2x, Caratulas VU Neon 2x, 3 Fondos de Chasis 2x y Stage 2x.
 //==============================================================================
 struct Shared2077Assets
 {
@@ -17,11 +25,9 @@ struct Shared2077Assets
 
     const juce::Image& getOrCreateKnobCapCache (int diameterPx);
     const juce::Image& getOrCreateVuFaceplate (int width, int height, bool showGR);
-    const juce::Image& getOrCreateEditorBg (int width, int height, bool stageExpanded);
+    const juce::Image& getOrCreateEditorBg (int width, int height, CyberViewMode viewMode);
     const juce::Image& getOrCreateStageRoomBg (int roomIdx, int width, int height);
-
-    juce::Image neonAlleyImg, underworldImg;
-    std::array<juce::Image, 7> sourceImgs;
+    const juce::Image& getSourceImage (int idx);
 
     // 5 atriles clasicos reciclados para SURFACE (Neon Alley) con tinte frio nocturno
     std::array<juce::Image, 3> alleyMicImgs;
@@ -31,15 +37,23 @@ struct Shared2077Assets
     std::array<juce::Image, 4> subMicImgs;
 
 private:
+    juce::Image loadRoomRawTemp (int roomIdx) const;
+    static juce::Image loadBinaryResourceImage (int resIdx);
+
+    std::array<int, 2> roomResIdx   { -1, -1 }; // 0: Neon Alley, 1: Underworld Subway
+    std::array<int, 7> sourceResIdx { -1, -1, -1, -1, -1, -1, -1 };
+    std::array<juce::Image, 7> sourceImgs;
+
     std::map<int, juce::Image> knobCapCache;
 
     juce::Image vuFaceOut, vuFaceGr;
     int vuOutW = 0, vuOutH = 0;
     int vuGrW  = 0, vuGrH  = 0;
 
-    juce::Image bgNormal, bgExpanded;
+    juce::Image bgNormal, bgExpanded, bgRack;
     int bgNormW = 0, bgNormH = 0;
     int bgExpW  = 0, bgExpH  = 0;
+    int bgRackW = 0, bgRackH = 0;
 
     std::array<juce::Image, 4> stageRoomCache;
     std::array<int, 4> stageRoomW { 0, 0, 0, 0 }, stageRoomH { 0, 0, 0, 0 };
@@ -47,7 +61,6 @@ private:
 
 //==============================================================================
 // Cyber2077LookAndFeel (Anodizado oscuro + Cian #2cf5ff + Magenta #ff3bd4)
-// Incluye faders verticales neon para el Lo-Fi Graphic EQ de 6 bandas
 //==============================================================================
 class Cyber2077LookAndFeel : public juce::LookAndFeel_V4
 {
@@ -90,6 +103,26 @@ public:
 };
 
 //==============================================================================
+// CyberMiniIconButton (Flechas vectoriales nitidas < y > en estetica 2077)
+//==============================================================================
+class CyberMiniIconButton : public juce::Button
+{
+public:
+    enum class IconType { Prev, Next };
+
+    CyberMiniIconButton (const juce::String& name, IconType type)
+        : juce::Button (name), iconType (type)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void paintButton (juce::Graphics& g, bool isOver, bool isDown) override;
+
+private:
+    IconType iconType;
+};
+
+//==============================================================================
 // CyberVuMeter (Caratula 2x pre-renderizada + pausa GPU cuando esta oculto)
 //==============================================================================
 class CyberVuMeter : public juce::Component, private juce::Timer
@@ -111,8 +144,8 @@ private:
 };
 
 //==============================================================================
-// Cyber4MicStagePad v1.1 (Neon Alley FLIP 180° + Underworld Rieles con Tags arriba
-// + Escala realista de fuentes + Guitar Stereo apoyado + pausa GPU isShowing())
+// Cyber4MicStagePad v2.0 (Cache 2x reutilizable + Arrastre directo 60 Hz +
+// Shift axis-lock + Anti-colision de etiquetas + Lazy Sources)
 //==============================================================================
 class Cyber4MicStagePad : public juce::Component, private juce::Timer
 {
@@ -121,9 +154,10 @@ public:
     ~Cyber4MicStagePad() override;
 
     void setSnapToCenter (bool snap) { snapToCenter = snap; }
-    void setLinkFar (bool link)      { linkFar = link; repaint(); }
+    void setLinkFar (bool link)      { linkFar = link; stageStaticDirty = true; repaint(); }
     bool isFarLinked() const         { return linkFar; }
     void setShowTipsOverlay (bool show) { showTipsOverlay = show; repaint(); }
+    void invalidateStage()           { stageStaticDirty = true; repaint(); }
     void setSelectedStand (int idx);
     int getSelectedStand() const     { return selectedStand; }
     void centerStand (int idx);
@@ -187,6 +221,8 @@ private:
     void updateStandFromAnchorPoint (int idx, juce::Point<float> targetAnchor, juce::Rectangle<float> area);
     void drawHangingMicFallback (juce::Graphics& g, juce::Point<float> anchor, float vh, int idx, juce::Colour col, float alpha) const;
     void drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float> area, int roomIdx) const;
+    void renderStageScene (juce::Graphics& g, int cw, int ch);
+    void rebuildStageStaticCache (int w, int h);
 
     ShangriLab2077Processor& processor;
     juce::AudioProcessorValueTreeState& apvts;
@@ -217,6 +253,23 @@ private:
     int selectedStand = 0;
     int hoveredStand = -1;
     juce::Point<float> dragOffset { 0.0f, 0.0f };
+    juce::Point<float> dragStartAnchor { 0.0f, 0.0f };
+    int dragAxisLock = 0;
+
+    juce::Image stageStaticCache;
+    int stageStaticW = 0, stageStaticH = 0;
+    bool stageStaticDirty = true;
+};
+
+//==============================================================================
+// ScaledCanvasRoot (Contenedor logico escalable suavemente 75%..135%)
+//==============================================================================
+class ScaledCanvasRoot : public juce::Component
+{
+public:
+    ScaledCanvasRoot() { setOpaque (true); }
+    std::function<void (juce::Graphics&)> onPaint;
+    void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
 };
 
 class ShangriLab2077Editor : public juce::AudioProcessorEditor,
@@ -231,17 +284,30 @@ public:
 
 private:
     void timerCallback() override;
+    void layoutControls();
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
+    void rebuildPresetMenu (const juce::String& selectPathOrEmpty = {}, int selectFactoryIdx = -1);
+    void syncPresetBoxSelectionOnly (const juce::String& selectPathOrEmpty, int selectFactoryIdx);
+    void selectPresetByMenuId (int menuId);
+    void stepPreset (int delta);
+    void showPresetPackMenu();
+    void openSavePresetDialog();
+    void openImportPackDialog();
+    void syncUiPrefsFromState();
+    void updateAbButtonsUI();
     void updateSoloButtonsUI();
     void updateSelectedStandButtonsUI (int selIdx);
     void updateHqModeButtonText();
     void updateModeVisuals (int modeIdx);
     void updateFlipButtonsUI();
     void updateDelayTimeFormatting();
+    void setViewMode (CyberViewMode nextMode);
+    void updateViewModeButtonsUI();
+    void updateRackStageStatusUI();
     void endLinkedFarGesture();
 
-    void setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text);
+    void setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text, int dragSensitivityPx = 360);
     void setupEqFader (juce::Slider& slider, juce::Label& label, const juce::String& text);
     void setupStandKnob (juce::Slider& slider, juce::TextButton& selectBtn, const juce::String& text, int standIdx);
     void setupCombo (juce::ComboBox& box, const juce::StringArray& items, juce::Label& label, const juce::String& text);
@@ -249,19 +315,30 @@ private:
     ShangriLab2077Processor& audioProcessor;
     juce::SharedResourcePointer<Shared2077Assets> assets;
     Cyber2077LookAndFeel cyberLAF;
+    ScaledCanvasRoot canvasRoot;
     CyberVuMeter vuMeter;
     Cyber4MicStagePad roomPad;
     juce::TooltipWindow tooltipWindow { this, 550 };
 
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pSource = nullptr;
+    std::atomic<float>* pRoom = nullptr;
+    std::atomic<float>* pRoomOn = nullptr;
     std::atomic<float>* pMic2Flipped = nullptr;
     std::atomic<float>* pFarFlipped = nullptr;
     std::atomic<float>* pDelaySync = nullptr;
     std::atomic<float>* pChamberType = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
-    bool stageExpanded = false;
+    CyberViewMode viewMode = CyberViewMode::Studio;
+    float lastSavedUiScale = 1.0f;
+    float pendingUiScale = 1.0f;
+    bool  uiScaleDirty = false;
+    bool  isSwitchingViewMode = false;
+    int   viewSwitchGraceTicks = 0;
+    bool  lastRoomOnUi = true;
+    int   lastRoomIdxUi = -1;
+
     bool syncingFarGains = false;
     bool isApplyingPreset = false;
     bool sourcePopupWasActive = false;
@@ -273,17 +350,44 @@ private:
     bool lastFarFlip = false;
     bool lastDelaySync = true;
     int lastChamberType = -1;
+    int lastAbSlotUi = -1;
+    std::uint32_t lastStateRevision = 0;
     juce::String lastIrName;
+
+    struct PresetEntry
+    {
+        int menuId = 1;
+        bool isFactory = true;
+        int factoryIdx = 0;
+        juce::String bankName;
+        juce::String displayName;
+        juce::File file;
+    };
+    std::vector<PresetEntry> presetEntries;
+    int activePresetMenuId = 1;
 
     // Header & Utility Bar
     juce::Label presetLbl;
+    CyberMiniIconButton prevPresetBtn { "PrevPreset", CyberMiniIconButton::IconType::Prev };
     juce::ComboBox presetBox;
+    CyberMiniIconButton nextPresetBtn { "NextPreset", CyberMiniIconButton::IconType::Next };
+    juce::TextButton presetMenuBtn { "PACK" };
+    juce::TextButton abABtn    { "A" };
+    juce::TextButton abBBtn    { "B" };
+    juce::TextButton abCopyBtn { "A>B" };
     juce::ToggleButton snapCenterBtn { "SNAP CENTER" };
     juce::ToggleButton link34Btn     { "LINK 3+4" };
     juce::TextButton centerSelBtn    { "CENTER MIC" };
+    juce::ToggleButton rackStageBtn  { "STAGE ON: ALLEY" };
     juce::ToggleButton hqModeBtn     { "MIXING 2x HQ" };
     juce::TextButton tipsBtn         { "i TIPS" };
-    juce::TextButton expandStageBtn  { "EXPAND STAGE" };
+    juce::TextButton viewRackBtn     { "RACK" };
+    juce::TextButton viewStudioBtn   { "STUDIO" };
+    juce::TextButton viewStageBtn    { "STAGE" };
+
+    // Master Utility Buttons
+    juce::ToggleButton monoCheckBtn { "MONO" };
+    juce::ToggleButton ioLockBtn    { "IN/OUT LOCK" };
 
     // Stage Buttons
     juce::TextButton solo1Btn { "S" }, solo2Btn { "S" }, solo3Btn { "S" }, solo4Btn { "S" };
