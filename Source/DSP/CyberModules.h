@@ -917,7 +917,6 @@ public:
     {
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         hpf.prepare (sr);
-        lpf.prepare (sr);
         radioFocus.prepare (sr);
         for (auto& b : bands) b.prepare (sr);
         reset();
@@ -926,12 +925,11 @@ public:
     void reset()
     {
         hpf.reset();
-        lpf.reset();
         radioFocus.reset();
         for (auto& b : bands) b.reset();
     }
 
-    void updateParameters (int eqMode, float hpfHz, float lpfHz, const std::array<float, NumBands>& bandDb)
+    void updateParameters (int eqMode, float hpfHz, const std::array<float, NumBands>& bandDb)
     {
         currentMode = std::clamp (eqMode, 0, 3);
 
@@ -943,9 +941,6 @@ public:
 
         if (hpfHz > 22.0f) hpf.setHighPass (hpfHz, filterQ);
         else               hpf.setBypass();
-
-        if (lpfHz < 19600.0f) lpf.setLowPass (lpfHz, filterQ);
-        else                  lpf.setBypass();
 
         if (currentMode == 3) // Broken Radio: realce nasal sutil de parlante pequeno
             radioFocus.setBell (1450.0f, 2.4f, 1.35f);
@@ -985,7 +980,6 @@ public:
     inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
     {
         hpf.processStereoBlock        (L, R, numSamples);
-        lpf.processStereoBlock        (L, R, numSamples);
         radioFocus.processStereoBlock (L, R, numSamples);
         for (size_t i = 0; i < 5; ++i)
             bands[i].processStereoBlock (L, R, numSamples);
@@ -995,7 +989,7 @@ private:
     double sr = 44100.0;
     int currentMode = 0;
     float lofiDrive = 0.0f;
-    TptSvfStereo hpf, lpf, radioFocus;
+    TptSvfStereo hpf, radioFocus;
     std::array<TptSvfStereo, NumBands> bands;
 };
 
@@ -1307,24 +1301,24 @@ public:
     {
         if (! active || numSamples <= 0) return;
         hpf.processStereoBlock        (L, R, numSamples);
-        lpf.processStereoBlock        (L, R, numSamples);
         radioFocus.processStereoBlock (L, R, numSamples);
         for (auto& b : bands)
             b.processStereoBlock (L, R, numSamples);
         if (currentMode > 0 && lofiDrive > 0.002f)
             colorStage.processStereoBlock (L, R, static_cast<size_t> (numSamples), currentMode, lofiDrive);
+        lpf.processStereoBlock        (L, R, numSamples);
     }
 
     inline void processMonoBlock (float* M, int numSamples) noexcept
     {
         if (! active || numSamples <= 0) return;
         hpf.processMonoBlock        (M, numSamples);
-        lpf.processMonoBlock        (M, numSamples);
         radioFocus.processMonoBlock (M, numSamples);
         for (auto& b : bands)
             b.processMonoBlock (M, numSamples);
         if (currentMode > 0 && lofiDrive > 0.002f)
             colorStage.processMonoBlock (M, static_cast<size_t> (numSamples), currentMode, lofiDrive);
+        lpf.processMonoBlock        (M, numSamples);
     }
 
 private:
@@ -1974,7 +1968,7 @@ public:
         oversampling.initProcessing (static_cast<size_t> (maxBlockSize));
         const double osRate = baseSampleRate * 2.0;
 
-        bypassLatencySamples = std::max (0, static_cast<int> (oversampling.getLatencyInSamples()));
+        bypassLatencySamples = std::max (0, static_cast<int> (std::lround (oversampling.getLatencyInSamples())));
         bypassDelayL.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
         bypassDelayR.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
         bypassWritePos = 0;
@@ -1984,6 +1978,8 @@ public:
 
         eqHigh2x.prepare  (osRate);
         eqHigh1x.prepare  (baseSampleRate);
+        eqLpf2x.prepare   (osRate);
+        eqLpf1x.prepare   (baseSampleRate);
         drive2x.prepare   (osRate);
         drive1x.prepare   (baseSampleRate);
         eqColor2x.prepare (osRate);
@@ -2003,6 +1999,7 @@ public:
         eqLin1x.reset();
         dyn1x.reset();
         eqHigh2x.reset();  eqHigh1x.reset();
+        eqLpf2x.reset();   eqLpf1x.reset();
         drive2x.reset();   drive1x.reset();
         eqColor2x.reset(); eqColor1x.reset();
         activeGrDb.store (0.0f);
@@ -2010,7 +2007,7 @@ public:
 
     int getOversampledLatencySamples() const
     {
-        return static_cast<int> (oversampling.getLatencyInSamples());
+        return std::max (0, static_cast<int> (std::lround (oversampling.getLatencyInSamples())));
     }
 
     float getMainCompGrDb() const { return activeGrDb.load (std::memory_order_relaxed); }
@@ -2018,9 +2015,21 @@ public:
 
     void updateEq (int eqMode, float hpfHz, float lpfHz, const std::array<float, 6>& bandDb)
     {
-        eqLin1x.updateParameters  (eqMode, hpfHz, lpfHz, bandDb);
+        eqLin1x.updateParameters  (eqMode, hpfHz, bandDb);
         eqHigh2x.updateParameters (eqMode, bandDb[5]);
         eqHigh1x.updateParameters (eqMode, bandDb[5]);
+        const int m = std::clamp (eqMode, 0, 3);
+        const float filterQ = (m == 1) ? 0.92f : ((m == 2) ? 1.15f : ((m == 3) ? 1.75f : 0.78f));
+        if (lpfHz < 19600.0f)
+        {
+            eqLpf2x.setLowPass (lpfHz, filterQ);
+            eqLpf1x.setLowPass (lpfHz, filterQ);
+        }
+        else
+        {
+            eqLpf2x.setBypass();
+            eqLpf1x.setBypass();
+        }
     }
 
     void configureDynamics (int compType, float thresholdDb, bool useScFilter, bool linkStereo)
@@ -2054,6 +2063,7 @@ public:
         {
             oversampling.reset();
             eqHigh2x.reset();  eqHigh1x.reset();
+            eqLpf2x.reset();   eqLpf1x.reset();
             drive2x.reset();   drive1x.reset();
             eqColor2x.reset(); eqColor1x.reset();
             lastHqActive = s.hqOversampling;
@@ -2064,6 +2074,7 @@ public:
         const float eqLofiAmt     = s.eqOn ? eqLin1x.getLofiDrive() : 0.0f;
         const bool eqColorActive  = (eqLofiAmt > 0.002f && eqMode > 0);
         const bool eqHighActive   = s.eqOn && eqHigh2x.isActive();
+        const bool eqLpfActive    = s.eqOn && eqLpf2x.isActive();
         const bool parallelActive = s.parallelOn && (s.parallelAmount > 0.001f);
         const bool compBeforeEq   = (s.routingOrder == 1);
 
@@ -2095,17 +2106,28 @@ public:
 
         auto runNonlinearStage = [&] ()
         {
-            if (! (eqHighActive || driveActive || eqColorActive))
+            if (! (eqHighActive || driveActive || eqColorActive || eqLpfActive))
             {
                 if (s.hqOversampling && bypassLatencySamples > 0)
                 {
-                    if (! wasBypassedHq)
+                    constexpr int kXfade = 32;
+                    alignas(16) float xfPreL[kXfade], xfPreR[kXfade];
+                    const bool doXfade = (! wasBypassedHq);
+                    const int  xfN     = doXfade ? std::min (n, kXfade) : 0;
+
+                    if (doXfade)
                     {
-                        std::fill (bypassDelayL.begin(), bypassDelayL.end(), 0.0f);
-                        std::fill (bypassDelayR.begin(), bypassDelayR.end(), 0.0f);
+                        for (int i = 0; i < xfN; ++i)
+                        {
+                            xfPreL[i] = ptrL[i];
+                            xfPreR[i] = ptrR[i];
+                        }
+                        std::fill (bypassDelayL.begin(), bypassDelayL.end(), ptrL[0]);
+                        std::fill (bypassDelayR.begin(), bypassDelayR.end(), ptrR[0]);
                         bypassWritePos = 0;
                         wasBypassedHq = true;
                     }
+
                     const size_t len = bypassDelayL.size();
                     for (int i = 0; i < n; ++i)
                     {
@@ -2116,32 +2138,75 @@ public:
                         ptrR[i] = bypassDelayR[readPos];
                         bypassWritePos = (bypassWritePos + 1) % len;
                     }
+
+                    if (doXfade && xfN > 0)
+                    {
+                        const float invXf = 1.0f / static_cast<float> (xfN);
+                        for (int i = 0; i < xfN; ++i)
+                        {
+                            const float t = static_cast<float> (i + 1) * invXf;
+                            ptrL[i] = xfPreL[i] * (1.0f - t) + ptrL[i] * t;
+                            ptrR[i] = xfPreR[i] * (1.0f - t) + ptrR[i] * t;
+                        }
+                    }
                 }
                 return;
             }
 
             if (s.hqOversampling)
             {
+                constexpr int kXfade = 32;
+                alignas(16) float xfDryL[kXfade], xfDryR[kXfade];
+                const bool doXfade = wasBypassedHq && (bypassLatencySamples > 0);
+                const int  xfN     = doXfade ? std::min (n, kXfade) : 0;
+
                 if (wasBypassedHq)
                 {
+                    if (doXfade)
+                    {
+                        const size_t len = bypassDelayL.size();
+                        for (int i = 0; i < xfN; ++i)
+                        {
+                            const size_t readPos = (bypassWritePos + len - static_cast<size_t> (bypassLatencySamples)) % len;
+                            bypassDelayL[bypassWritePos] = ptrL[i];
+                            bypassDelayR[bypassWritePos] = ptrR[i];
+                            xfDryL[i] = bypassDelayL[readPos];
+                            xfDryR[i] = bypassDelayR[readPos];
+                            bypassWritePos = (bypassWritePos + 1) % len;
+                        }
+                    }
                     oversampling.reset();
                     wasBypassedHq = false;
                 }
+
                 juce::dsp::AudioBlock<float> block (buffer);
                 auto upBlock = oversampling.processSamplesUp (block);
                 auto* uL = upBlock.getChannelPointer (0);
                 auto* uR = upBlock.getChannelPointer (1);
                 const size_t upN = upBlock.getNumSamples();
 
-                // Banda 6 (12 kHz) a 2x HQ libre de cramping antes de CyberDrive y Lo-Fi Color
+                // Banda 6 (12 kHz) -> CyberDrive -> Lo-Fi Color -> LPF final (2x HQ libre de cramping!)
                 if (eqHighActive)
                     eqHigh2x.processStereoBlock (uL, uR, static_cast<int> (upN));
                 if (driveActive)
                     drive2x.processStereoBlock (uL, uR, upN, s.driveMode, s.driveAmount);
                 if (eqColorActive)
                     eqColor2x.processStereoBlock (uL, uR, upN, eqMode, eqLofiAmt);
+                if (eqLpfActive)
+                    eqLpf2x.processStereoBlock (uL, uR, static_cast<int> (upN));
 
                 oversampling.processSamplesDown (block);
+
+                if (doXfade && xfN > 0)
+                {
+                    const float invXf = 1.0f / static_cast<float> (xfN);
+                    for (int i = 0; i < xfN; ++i)
+                    {
+                        const float t = static_cast<float> (i + 1) * invXf;
+                        ptrL[i] = xfDryL[i] * (1.0f - t) + ptrL[i] * t;
+                        ptrR[i] = xfDryR[i] * (1.0f - t) + ptrR[i] * t;
+                    }
+                }
             }
             else
             {
@@ -2152,6 +2217,8 @@ public:
                     drive1x.processStereoBlock (ptrL, ptrR, uN, s.driveMode, s.driveAmount);
                 if (eqColorActive)
                     eqColor1x.processStereoBlock (ptrL, ptrR, uN, eqMode, eqLofiAmt);
+                if (eqLpfActive)
+                    eqLpf1x.processStereoBlock (ptrL, ptrR, n);
             }
         };
 
@@ -2178,6 +2245,7 @@ private:
 
     LoFiGraphicEqLinear eqLin1x;
     LoFiEqHighStage eqHigh2x, eqHigh1x;
+    TptSvfStereo eqLpf2x, eqLpf1x;
     CyberDynamicsStage dyn1x;
 
     CyberDriveStage drive2x, drive1x;
