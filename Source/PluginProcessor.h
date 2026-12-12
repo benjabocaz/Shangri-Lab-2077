@@ -135,6 +135,7 @@ private:
     std::atomic<float>* pMic2Flipped = nullptr;
     std::atomic<float>* pFarFlipped = nullptr;
     std::atomic<float>* pPairSpread = nullptr;
+    std::atomic<float>* pRoomAttack = nullptr;
     std::atomic<float>* pRoomAirTail = nullptr;
 
     std::array<std::atomic<float>*, 4> pMicX {};
@@ -155,6 +156,13 @@ private:
     std::atomic<float>* pEqLpf = nullptr;
     std::array<std::atomic<float>*, 6> pEqBand {};
 
+    // EQs independientes 6 bandas + HPF/LPF + Flavor para 2:HARM, 3:FAR L, 4:FAR R
+    std::array<std::atomic<float>*, 3> pMicEqOn {};
+    std::array<std::atomic<float>*, 3> pMicEqMode {};
+    std::array<std::atomic<float>*, 3> pMicEqHpf {};
+    std::array<std::atomic<float>*, 3> pMicEqLpf {};
+    std::array<std::array<std::atomic<float>*, 6>, 3> pMicEqBand {};
+
     std::atomic<float>* pCompOn = nullptr;
     std::atomic<float>* pCompType = nullptr;
     std::atomic<float>* pCompThresh = nullptr;
@@ -174,6 +182,15 @@ private:
     int lastEqMode = -1;
     float lastHpf = -1.0f, lastLpf = -1.0f;
     std::array<float, 6> lastEqBands { -99.0f, -99.0f, -99.0f, -99.0f, -99.0f, -99.0f };
+    std::array<bool,  3> lastMicEqOn { false, false, false };
+    std::array<int,   3> lastMicEqMode { -1, -1, -1 };
+    std::array<float, 3> lastMicEqHpf { -1.0f, -1.0f, -1.0f };
+    std::array<float, 3> lastMicEqLpf { -1.0f, -1.0f, -1.0f };
+    std::array<std::array<float, 6>, 3> lastMicEqBands {{
+        { -99.0f, -99.0f, -99.0f, -99.0f, -99.0f, -99.0f },
+        { -99.0f, -99.0f, -99.0f, -99.0f, -99.0f, -99.0f },
+        { -99.0f, -99.0f, -99.0f, -99.0f, -99.0f, -99.0f }
+    }};
     int lastCompType = -1;
     float lastThresh = -99.0f;
     bool lastScLink = false, lastScFilter = false;
