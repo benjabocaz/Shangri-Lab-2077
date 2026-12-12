@@ -2329,20 +2329,30 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     updateModeVisuals (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
     updateAbButtonsUI();
     updateEqSlotButtonsUI();
+    const int savedViewInt = std::clamp (static_cast<int> (audioProcessor.apvts.state.getProperty ("viewMode", 1)), 0, 2);
+    viewMode = static_cast<CyberViewMode> (savedViewInt);
+    if (viewMode == CyberViewMode::Rack && activeEqSlot != 0)
+        setActiveEqSlot (0);
     updateViewModeButtonsUI();
     updateRackStageStatusUI();
     lastStateRevision = audioProcessor.getStateRevision();
+
+    const int initLogH = (viewMode == CyberViewMode::Rack) ? 470 : 790;
+    const double initAspect = 1260.0 / static_cast<double> (initLogH);
+    const int initMinH = static_cast<int> (std::floor (945.0 / initAspect));
+    const int initMaxH = static_cast<int> (std::ceil  (1701.0 / initAspect));
+    canvasRoot.setBounds (0, 0, 1260, initLogH);
     layoutControls();
 
     const float savedScale = std::clamp (static_cast<float> (audioProcessor.apvts.state.getProperty ("uiScale", 1.0)), 0.75f, 1.35f);
     lastSavedUiScale = savedScale;
     pendingUiScale   = savedScale;
     setResizable (true, true);
-    setResizeLimits (945, 593, 1701, 1066);
+    setResizeLimits (945, initMinH, 1701, initMaxH);
     if (auto* c = getConstrainer())
-        c->setFixedAspectRatio (1260.0 / 790.0);
+        c->setFixedAspectRatio (initAspect);
     setSize (static_cast<int> (std::round (1260.0f * savedScale)),
-             static_cast<int> (std::round (790.0f * savedScale)));
+             static_cast<int> (std::round (static_cast<float> (initLogH) * savedScale)));
 
     startTimerHz (12);
 }
@@ -3653,6 +3663,7 @@ void ShangriLab2077Editor::setViewMode (CyberViewMode nextMode)
     if (viewMode == nextMode) return;
     const bool wasRack = (viewMode == CyberViewMode::Rack);
     viewMode = nextMode;
+    audioProcessor.apvts.state.setProperty ("viewMode", static_cast<int> (viewMode), nullptr);
     const bool isRack = (viewMode == CyberViewMode::Rack);
 
     if (isRack && activeEqSlot != 0)
