@@ -1782,7 +1782,12 @@ private:
 };
 
 //==============================================================================
-// Voicing liviano de Gabinetes y Monitores (Guitar Cab Mono/Stereo, Bass/808, Monitors)
+// Voicing liviano de Gabinetes, FRFR y Fuentes Experimentales 2077 (0..13)
+//  0..2: Vocals / Drums / Synth (flat bypass -> 0% CPU)
+//  3: Cyber Monitors | 4-5: Guitar Cab Mono/Stereo | 6: Bass / 808 Sub
+//  7: Line / Direct (flat bypass -> 0% CPU)
+//  8-9: FRFR Cab Mono/Stereo
+//  10: Subway PA | 11: Arcade Cabinet | 12: Walkie-Talkie | 13: Cassette Boombox
 //==============================================================================
 class CyberSourceVoicing
 {
@@ -1806,11 +1811,13 @@ public:
     {
         active = false;
         isMonitorMode = false;
+        boomboxCrossfeed = false;
         stereoSpread = 0.0f;
+        driverGrit = 0.0f;
         for (auto& f : filt) f.setBypass();
 
         const float offAx = std::clamp (offAxisNorm, 0.0f, 1.0f);
-        if (sourceIdx == 3) // Cyber Monitors (con fase de crossover 1.8 kHz + crossfeed estereo real)
+        if (sourceIdx == 3) // Cyber Monitors (fase de crossover 1.8 kHz + crossfeed estereo)
         {
             active = true;
             isMonitorMode = true;
@@ -1819,7 +1826,7 @@ public:
             filt[2].setPeak     (2900.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.5f, 0.2f), 1.0f);
             filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 17500.0f, 11500.0f), 0.72f);
         }
-        else if (sourceIdx == 4 || sourceIdx == 5) // Guitar Cab Mono / Stereo (presencia controlada y musical)
+        else if (sourceIdx == 4 || sourceIdx == 5) // Guitar Cab Mono / Stereo
         {
             active = true;
             stereoSpread = (sourceIdx == 5) ? 0.30f : 0.0f;
@@ -1836,6 +1843,52 @@ public:
             filt[2].setPeak     (760.0f, 2.0f, 1.30f);
             filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 4600.0f, 2600.0f), 0.80f);
         }
+        else if (sourceIdx == 8 || sourceIdx == 9) // FRFR Cab Mono / Stereo (ideal para NAM / modeladores!)
+        {
+            active = true;
+            stereoSpread = (sourceIdx == 9) ? 0.18f : 0.0f;
+            filt[0].setHighPass (52.0f, 0.72f);
+            filt[1].setPeak     (95.0f, 1.2f, 1.10f);
+            filt[2].setPeak     (3200.0f, juce::jmap (offAx, 0.0f, 1.0f, 0.6f, -1.2f), 0.95f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 16500.0f, 10500.0f), 0.72f);
+        }
+        else if (sourceIdx == 10) // Subway PA (Bocina metalica de estacion de metro, Mono)
+        {
+            active = true;
+            driverGrit = 0.28f;
+            filt[0].setHighPass (440.0f, 0.92f);
+            filt[1].setPeak     (1250.0f, 4.2f, 1.35f);
+            filt[2].setPeak     (2650.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.0f, 0.4f), 1.60f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 4200.0f, 2700.0f), 0.90f);
+        }
+        else if (sourceIdx == 11) // Arcade Cabinet (Parlante retro de madera CRT, Mono)
+        {
+            active = true;
+            driverGrit = 0.16f;
+            filt[0].setHighPass (195.0f, 0.85f);
+            filt[1].setPeak     (340.0f, 2.6f, 1.50f);
+            filt[2].setPeak     (2200.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.4f, 0.4f), 1.25f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 6200.0f, 4000.0f), 0.82f);
+        }
+        else if (sourceIdx == 12) // Walkie-Talkie (Transceptor comm-radio tactico, Mono)
+        {
+            active = true;
+            driverGrit = 0.48f;
+            filt[0].setHighPass (620.0f, 1.15f);
+            filt[1].setPeak     (1650.0f, 4.8f, 1.55f);
+            filt[2].setPeak     (2400.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.0f, -0.5f), 1.80f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 3000.0f, 2100.0f), 1.10f);
+        }
+        else if (sourceIdx == 13) // Cassette Boombox (Radiograbadora portatil doble parlante, Estereo)
+        {
+            active = true;
+            boomboxCrossfeed = true;
+            driverGrit = 0.20f;
+            filt[0].setHighPass (92.0f, 0.95f);
+            filt[1].setPeak     (128.0f, 2.8f, 1.35f);
+            filt[2].setPeak     (3100.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.6f, -0.4f), 1.05f);
+            filt[3].setLowPass  (juce::jmap (offAx, 0.0f, 1.0f, 9200.0f, 6000.0f), 0.78f);
+        }
     }
 
     void processBuffer (juce::AudioBuffer<float>& buffer) noexcept
@@ -1847,6 +1900,19 @@ public:
 
         for (auto& f : filt)
             f.processStereoBlock (L, R, n);
+
+        if (driverGrit > 0.005f)
+        {
+            const float drive   = 1.0f + driverGrit * 3.6f;
+            const float bias    = 0.14f * driverGrit;
+            const float bt      = CyberDspFast::fastTanh (bias);
+            const float invNorm = 1.0f / (1.0f + driverGrit * 1.45f);
+            for (int i = 0; i < n; ++i)
+            {
+                L[i] = (CyberDspFast::fastTanh (L[i] * drive + bias) - bt) * invNorm;
+                R[i] = (CyberDspFast::fastTanh (R[i] * drive + bias) - bt) * invNorm;
+            }
+        }
 
         if (isMonitorMode)
         {
@@ -1861,6 +1927,15 @@ public:
                 R[i] = aR * 0.86f + aL * 0.14f;
             }
             monApZ1[0] = zL; monApZ1[1] = zR;
+        }
+        else if (boomboxCrossfeed)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float xL = L[i], xR = R[i];
+                L[i] = xL * 0.78f + xR * 0.22f;
+                R[i] = xR * 0.78f + xL * 0.22f;
+            }
         }
         else if (stereoSpread > 0.001f)
         {
@@ -1877,8 +1952,8 @@ public:
 
 private:
     double sr = 44100.0;
-    bool active = false, isMonitorMode = false;
-    float stereoSpread = 0.0f, monXoverApCoeff = 0.0f;
+    bool active = false, isMonitorMode = false, boomboxCrossfeed = false;
+    float stereoSpread = 0.0f, driverGrit = 0.0f, monXoverApCoeff = 0.0f;
     std::array<float, 2> monApZ1 { 0.0f, 0.0f };
     std::array<StereoBiquad, 4> filt;
 };
