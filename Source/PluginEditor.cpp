@@ -337,10 +337,40 @@ Shared2077Assets::Shared2077Assets()
     {
         const juce::String resName (BinaryData::namedResourceList[i]);
 
-        if (resName.containsIgnoreCase ("underworld") || resName.containsIgnoreCase ("subway"))
+        // 1. Fuentes experimentales 2077 primero (antes de "subway" para evitar colision con el fondo!)
+        if (resName.containsIgnoreCase ("subway_pa"))
+            sourceResIdx[10] = i;
+        else if (resName.containsIgnoreCase ("arcade"))
+            sourceResIdx[11] = i;
+        else if (resName.containsIgnoreCase ("walkie"))
+            sourceResIdx[12] = i;
+        else if (resName.containsIgnoreCase ("boombox"))
+            sourceResIdx[13] = i;
+        else if (resName.containsIgnoreCase ("frfr_guitar") || (resName.containsIgnoreCase ("frfr") && ! resName.containsIgnoreCase ("bass")))
+        {
+            sourceResIdx[8] = i;
+            sourceResIdx[9] = i;
+        }
+        else if (resName.containsIgnoreCase ("frfr") && sourceResIdx[8] < 0)
+        {
+            sourceResIdx[8] = i;
+            sourceResIdx[9] = i;
+        }
+        else if ((resName.containsIgnoreCase ("line_direct")
+                  || resName.containsIgnoreCase ("line_mono")
+                  || resName.containsIgnoreCase ("source_line")
+                  || resName.containsIgnoreCase ("src_line")
+                  || resName.startsWithIgnoreCase ("line"))
+                 && ! resName.containsIgnoreCase ("linearray"))
+        {
+            sourceResIdx[7] = i;
+        }
+        // 2. Fondos de Dimensiones (Neon Alley & Underworld Subway)
+        else if (resName.containsIgnoreCase ("underworld") || resName.containsIgnoreCase ("subway"))
             roomResIdx[1] = i;
         else if (resName.containsIgnoreCase ("alley") || resName.containsIgnoreCase ("neon"))
             roomResIdx[0] = i;
+        // 3. Microfonos de Underworld & Neon Alley
         else if (resName.containsIgnoreCase ("sub_core"))
         {
             if (auto img = loadBinaryResourceImage (i); img.isValid())
@@ -386,6 +416,7 @@ Shared2077Assets::Shared2077Assets()
             if (auto img = loadBinaryResourceImage (i); img.isValid())
             { auto m = fitImageToMax (img, 460, 460); removeSmartBackground (m); applyCyberNightTint (m); alleyFarImgs[1] = m; }
         }
+        // 4. Fuentes clasicas 0..6
         else if (resName.containsIgnoreCase ("vocals"))       sourceResIdx[0] = i;
         else if (resName.containsIgnoreCase ("drums"))        sourceResIdx[1] = i;
         else if (resName.containsIgnoreCase ("synth") || resName.containsIgnoreCase ("ensemble")) sourceResIdx[2] = i;
@@ -408,19 +439,25 @@ juce::Image Shared2077Assets::loadRoomRawTemp (int roomIdx) const
 
 const juce::Image& Shared2077Assets::getSourceImage (int idx)
 {
-    const auto u = static_cast<size_t> (std::clamp (idx, 0, 6));
+    const auto u = static_cast<size_t> (std::clamp (idx, 0, 13));
     if (! sourceImgs[u].isValid() && sourceResIdx[u] >= 0)
     {
+        // Si 9 (FRFR Stereo) comparte recurso con 8 (FRFR Mono), reutiliza exactamente la misma imagen en RAM!
+        if (u == 9 && sourceImgs[8].isValid() && sourceResIdx[9] == sourceResIdx[8])
+            return sourceImgs[8];
+
         if (auto img = loadBinaryResourceImage (sourceResIdx[u]); img.isValid())
         {
-            const int maxD = (u < 4) ? 500 : 460;
+            const int maxD = (u < 4 || u >= 10) ? 500 : 460;
             auto s = fitImageToMax (img, maxD, maxD);
             removeSmartBackground (s, u == 5);
-            applyCyberNightTint (s);
+            // Las fuentes 10..13 ya tienen iluminacion cyberpunk nativa con LEDs cian/ambar!
+            if (u < 10)
+                applyCyberNightTint (s);
             sourceImgs[u] = s;
         }
     }
-    return sourceImgs[u];
+    return (u == 9 && ! sourceImgs[9].isValid() && sourceImgs[8].isValid()) ? sourceImgs[8] : sourceImgs[u];
 }
 
 const juce::Image& Shared2077Assets::getOrCreateKnobCapCache (int diameterPx)
@@ -1366,7 +1403,7 @@ void Cyber4MicStagePad::renderStageScene (juce::Graphics& g, int cw, int ch)
     const int modeIdx      = static_cast<int> (loadP (pMode));
     const int roomIdx      = std::clamp (static_cast<int> (loadP (pRoom)), 0, 1);
     const bool underworld  = (roomIdx != 0);
-    const int sourceIdx    = std::clamp (static_cast<int> (loadP (pSource)), 0, 6);
+    const int sourceIdx    = std::clamp (static_cast<int> (loadP (pSource)), 0, 13);
     const int harmMode     = static_cast<int> (loadP (pMic2HarmMode));
     const bool phaseOk     = loadP (pPhaseAlign) >= 0.5f;
     const bool mainStereo  = loadP (pMainStereo) >= 0.5f;
@@ -1410,23 +1447,48 @@ void Cyber4MicStagePad::renderStageScene (juce::Graphics& g, int cw, int ch)
     const auto& srcImg = assets->getSourceImage (sourceIdx);
     if (srcImg.isValid())
     {
-        static constexpr std::array<float, 7> srcHeightRatios { 0.27f, 0.28f, 0.28f, 0.24f, 0.145f, 0.195f, 0.225f };
+        static constexpr std::array<float, 14> srcHeightRatios {
+            0.27f, 0.28f, 0.28f, 0.24f, 0.145f, 0.195f, 0.225f, // 0..6
+            0.21f, 0.195f, 0.180f,                              // 7: Line/Direct, 8: FRFR Mono, 9: FRFR Stereo
+            0.235f, 0.305f, 0.225f, 0.245f                      // 10: Subway PA, 11: Arcade, 12: Walkie, 13: Boombox
+        };
         const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
         const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
         const float drawW  = drawH * aspect;
 
-        const float shadowW = std::clamp (drawW * 0.95f, 52.0f, 138.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.50f * stageAlpha));
-        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - 4.5f, shadowW, 11.0f);
+        if (sourceIdx == 9) // Dual FRFR Stereo side-by-side!
+        {
+            const float gapX = drawW * 0.54f;
+            auto drawOneCab = [&] (float cxPos)
+            {
+                const float shW = std::clamp (drawW * 0.92f, 44.0f, 112.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.48f * stageAlpha));
+                g.fillEllipse (cxPos - shW * 0.5f, srcFloorY - 4.5f, shW, 10.0f);
+                g.setOpacity (stageAlpha * 0.92f);
+                g.drawImage (srcImg, juce::Rectangle<float> (cxPos - drawW * 0.5f, srcFloorY - drawH + 5.0f, drawW, drawH),
+                             juce::RectanglePlacement::stretchToFit);
+                g.setOpacity (1.0f);
+            };
+            drawOneCab (srcFloorX - gapX);
+            drawOneCab (srcFloorX + gapX);
+        }
+        else
+        {
+            const float shadowW = std::clamp (drawW * (sourceIdx == 12 ? 0.68f : 0.92f), 46.0f, 142.0f);
+            const float shadowAlpha = (sourceIdx == 10) ? 0.34f : 0.50f;
+            g.setColour (juce::Colours::black.withAlpha (shadowAlpha * stageAlpha));
+            g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - 4.5f, shadowW, 11.0f);
 
-        float yNudge = isCabinetSource ? 5.0f : 7.0f;
-        if (sourceIdx == 5)
-            yNudge += drawH * 0.165f;
+            float yNudge = isCabinetSource ? 5.0f : 7.0f;
+            if (sourceIdx == 5)       yNudge += drawH * 0.165f;
+            else if (sourceIdx == 10) yNudge -= drawH * 0.08f; // Subway PA con soporte superior ligeramente elevado
+            else if (sourceIdx == 13) yNudge += drawH * 0.12f; // Boombox apoyado firme sobre el suelo
 
-        g.setOpacity (stageAlpha * 0.90f);
-        g.drawImage (srcImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
-                     juce::RectanglePlacement::stretchToFit);
-        g.setOpacity (1.0f);
+            g.setOpacity (stageAlpha * (sourceIdx >= 10 ? 0.95f : 0.90f));
+            g.drawImage (srcImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
+                         juce::RectanglePlacement::stretchToFit);
+            g.setOpacity (1.0f);
+        }
     }
 
     if (linkFar && roomIsOn && loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f)
@@ -2058,7 +2120,12 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
     setupCombo (modeBox,      { "Reverb (100% Wet)", "Cyber Stage" }, modeLbl, "MODE");
     setupCombo (chainBox,     { "EQ-Comp -> Stage / FX", "Comp-EQ -> Stage / FX", "Stage -> EQ-Comp -> FX", "Stage -> Comp-EQ -> FX", "Stage / FX -> Comp-EQ" }, chainLbl, "ROUTING");
     setupCombo (fxRouteBox,   { "Pre-Stage", "Post-Stage", "Wet Only" }, fxRouteLbl, "FX ROUTE");
-    setupCombo (sourceBox,    { "Vocals", "Drums", "Synth / Keys", "Cyber Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub" }, sourceLbl, "STAGE SOURCE");
+    setupCombo (sourceBox,    {
+        "Vocals", "Drums", "Synth / Keys", "Cyber Monitors",
+        "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass / 808 Sub",
+        "Line / Direct", "FRFR Cab (Mono)", "FRFR Cab (Stereo)",
+        "Subway PA", "Arcade Cabinet", "Walkie-Talkie", "Cassette Boombox"
+    }, sourceLbl, "STAGE SOURCE");
     setupCombo (roomBox,      { "SURFACE (Neon Alley)", "HYPER (Underworld)" }, roomLbl, "DIMENSION");
     setupCombo (harmModeBox,  { "DETUNE (Discord)", "CYBER CHORUS", "CYBER SLAP" }, harmModeLbl, "STAND 2 MODE");
     setupCombo (driveModeBox, { "Neon Fold (Synth)", "Cyber Fuzz (Grit)", "VHS Chrome (Dark)" }, driveModeLbl, "DRIVE CIRCUIT");
@@ -2185,12 +2252,17 @@ ShangriLab2077Editor::ShangriLab2077Editor (ShangriLab2077Processor& p)
             sourcePopupWasActive = false;
             sourceGraceTicks = 0;
             const int srcIdx = sourceBox.getSelectedItemIndex();
-            const bool isMonoSource = (srcIdx == 0 || srcIdx == 4 || srcIdx == 6);
-            if (auto* pMainSt = audioProcessor.apvts.getParameter ("mainStereo"))
+            // En Line / Direct (7) el usuario elige libremente CORE XY (Mono o Estereo)
+            if (srcIdx != 7)
             {
-                pMainSt->beginChangeGesture();
-                pMainSt->setValueNotifyingHost (isMonoSource ? 0.0f : 1.0f);
-                pMainSt->endChangeGesture();
+                const bool isMonoSource = (srcIdx == 0 || srcIdx == 4 || srcIdx == 6 || srcIdx == 8
+                                           || srcIdx == 10 || srcIdx == 11 || srcIdx == 12);
+                if (auto* pMainSt = audioProcessor.apvts.getParameter ("mainStereo"))
+                {
+                    pMainSt->beginChangeGesture();
+                    pMainSt->setValueNotifyingHost (isMonoSource ? 0.0f : 1.0f);
+                    pMainSt->endChangeGesture();
+                }
             }
         }
         roomPad.invalidateStage();
@@ -3001,6 +3073,73 @@ void ShangriLab2077Editor::applyFactoryPreset (int idx)
             setParam ("eqHpf", 145.0f); setParam ("compOn", 0.0f);
             break;
 
+        // =====================================================================
+        // NUEVAS FUENTES: FRFR + EXPERIMENTALES 2077 (35..40)
+        // =====================================================================
+        case 35: // 35. Guitar - NAM / FRFR Mono Neon Alley
+            setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("room", 0.0f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.24f);
+            setParam ("mic2HarmMode", 2.0f);
+            setMics (0.0f, 0.14f, 1.00f, 0.0f, 0.46f, 0.24f, -0.68f, 0.64f, 0.26f, 0.68f, 0.64f, 0.26f);
+            setParam ("chamberOn", 0.0f);
+            setParam ("eqMode", 0.0f); setParam ("eqHpf", 80.0f); setEq6 (0.0f, -1.2f, 0.8f, 1.4f, 1.0f, 0.6f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.55f);
+            break;
+
+        case 36: // 36. Guitar - Dual FRFR Stereo Subway Wall
+            setParam ("chainOrder", 2.0f); setParam ("source", 9.0f); setParam ("room", 1.0f);
+            setParam ("mainStereo", 1.0f); setParam ("mic2HarmMode", 1.0f); setParam ("pairSpread", 1.32f);
+            setParam ("roomAttack", 0.28f);
+            setMics (0.0f, 0.16f, 0.96f, 0.0f, 0.48f, 0.30f, -0.82f, 0.72f, 0.42f, 0.82f, 0.72f, 0.42f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.26f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.22f); setParam ("chamberDecay", 0.56f);
+            setParam ("eqMode", 0.0f); setParam ("eqHpf", 85.0f); setEq6 (0.0f, -1.5f, 0.6f, 1.5f, 1.2f, 1.0f);
+            break;
+
+        case 37: // 37. Creative - Subway PA Station Echo
+            setParam ("chainOrder", 2.0f); setParam ("source", 10.0f); setParam ("room", 1.0f);
+            setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.64f);
+            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.28f);
+            setMics (0.0f, 0.20f, 0.94f, 0.0f, 0.48f, 0.22f, -0.78f, 0.82f, 0.56f, 0.78f, 0.82f, 0.56f);
+            setParam ("chamberType", 3.0f); setParam ("delaySync", 0.0f); setParam ("chamberMix", 0.34f); setParam ("chamberDecay", 0.66f); setParam ("chamberPreDelay", 78.0f);
+            setParam ("eqMode", 3.0f); setParam ("eqHpf", 240.0f); setParam ("eqLpf", 5200.0f);
+            setEq6 (-2.5f, -1.5f, 2.2f, 2.8f, -1.0f, -3.5f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
+            break;
+
+        case 38: // 38. Creative - 8-Bit Arcade Cabinet
+            setParam ("chainOrder", 2.0f); setParam ("source", 11.0f); setParam ("room", 0.0f);
+            setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.34f); setParam ("warbleAmt", 0.08f);
+            setParam ("driveMode", 0.0f); setParam ("driveAmount", 0.28f);
+            setMics (0.0f, 0.16f, 0.98f, 0.0f, 0.44f, 0.22f, -0.64f, 0.66f, 0.32f, 0.64f, 0.66f, 0.32f);
+            setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.44f);
+            setParam ("eqMode", 2.0f); setParam ("eqHpf", 140.0f); setParam ("eqLpf", 7200.0f);
+            setEq6 (-1.5f, 1.0f, 1.8f, 2.4f, 0.8f, -2.0f);
+            break;
+
+        case 39: // 39. Creative - Walkie-Talkie Comm Radio
+            setParam ("chainOrder", 2.0f); setParam ("source", 12.0f); setParam ("room", 0.0f);
+            setParam ("cyberFxRoute", 0.0f); setParam ("bitcrushAmt", 0.22f); setParam ("warbleAmt", 0.10f);
+            setParam ("driveMode", 1.0f); setParam ("driveAmount", 0.36f);
+            setMics (0.0f, 0.14f, 1.00f, 0.0f, 0.42f, 0.0f, -0.58f, 0.64f, 0.24f, 0.58f, 0.64f, 0.24f);
+            setParam ("chamberType", 0.0f); setParam ("delaySync", 1.0f); setParam ("chamberMix", 0.18f); setParam ("chamberDecay", 0.46f); setParam ("chamberPreDelay", 220.0f);
+            setParam ("eqMode", 3.0f); setParam ("eqHpf", 420.0f); setParam ("eqLpf", 3400.0f);
+            setEq6 (-4.0f, -2.0f, 3.0f, 3.8f, -2.5f, -5.0f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -22.0f); setParam ("compMix", 0.82f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.36f);
+            break;
+
+        case 40: // 40. Creative - Alley Cassette Boombox
+            setParam ("chainOrder", 2.0f); setParam ("source", 13.0f); setParam ("room", 0.0f);
+            setParam ("mainStereo", 1.0f);
+            setParam ("cyberFxRoute", 1.0f); setParam ("bitcrushAmt", 0.08f); setParam ("warbleAmt", 0.28f);
+            setParam ("driveMode", 2.0f); setParam ("driveAmount", 0.46f);
+            setMics (0.0f, 0.20f, 0.96f, 0.0f, 0.48f, 0.24f, -0.70f, 0.68f, 0.34f, 0.70f, 0.68f, 0.34f);
+            setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.20f); setParam ("chamberDecay", 0.50f);
+            setParam ("eqMode", 1.0f); setParam ("eqHpf", 75.0f); setParam ("eqLpf", 10200.0f);
+            setEq6 (2.2f, 0.6f, -0.8f, 1.4f, 0.6f, -1.8f);
+            break;
+
         default: break;
     }
 
@@ -3020,7 +3159,7 @@ void ShangriLab2077Editor::rebuildPresetMenu (const juce::String& selectPathOrEm
         const char* name;
     };
 
-    static constexpr std::array<FactoryDef, 35> factoryDefs {{
+    static constexpr std::array<FactoryDef, 41> factoryDefs {{
         { "",              "00. Default - Blank Canvas" },
         { "Vocals",        "01. Vocal - Neon Alley Lead" },
         { "Vocals",        "02. Vocal - Dark Trap (-1 OCT FLIP)" },
@@ -3055,7 +3194,13 @@ void ShangriLab2077Editor::rebuildPresetMenu (const juce::String& selectPathOrEm
         { "Creative FX",   "31. Creative - Reverse Glitch Chop (Gate)" },
         { "Mix Bus & Aux", "32. Mix Bus - VHS Chrome Glue & Cassette" },
         { "Mix Bus & Aux", "33. Mix Bus - Cyber Monitors Space Check" },
-        { "Mix Bus & Aux", "34. Aux 100% Wet - Dark Shimmer Hall" }
+        { "Mix Bus & Aux", "34. Aux 100% Wet - Dark Shimmer Hall" },
+        { "Guitars & Bass","35. Guitar - NAM / FRFR Mono Neon Alley" },
+        { "Guitars & Bass","36. Guitar - Dual FRFR Stereo Subway Wall" },
+        { "Creative FX",   "37. Creative - Subway PA Station Echo" },
+        { "Creative FX",   "38. Creative - 8-Bit Arcade Cabinet" },
+        { "Creative FX",   "39. Creative - Walkie-Talkie Comm Radio" },
+        { "Creative FX",   "40. Creative - Alley Cassette Boombox" }
     }};
 
     presetEntries.clear();
@@ -3224,7 +3369,7 @@ void ShangriLab2077Editor::syncPresetBoxSelectionOnly (const juce::String& selec
             }
         }
     }
-    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < 35)
+    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < 41)
         targetMenuId = selectFactoryIdx + 1;
 
     activePresetMenuId = targetMenuId;
