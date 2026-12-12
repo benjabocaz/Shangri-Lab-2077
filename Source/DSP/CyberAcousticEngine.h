@@ -9,6 +9,7 @@
 #include <cstring>
 #include <algorithm>
 #include <atomic>
+#include <memory>
 
 //==============================================================================
 // Filtro All-Pass de 1er Orden (Decorrelacion de fase transparente)
@@ -116,6 +117,44 @@ public:
             bR[pR] = vR;
             r = dR + g * vR;
             posR[s] = (pR + 1 < lenR[s]) ? (pR + 1) : 0;
+        }
+    }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples, float diffusion) noexcept
+    {
+        const float g = std::clamp (diffusion, 0.0f, 0.72f);
+        if (g < 0.005f || numSamples <= 0) return;
+
+        float* base = storage.data();
+        for (size_t s = 0; s < static_cast<size_t> (NumStages); ++s)
+        {
+            float* bL = base + offL[s];
+            const size_t lLen = lenL[s];
+            size_t pL = posL[s];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float x  = L[i];
+                const float dL = bL[pL];
+                const float vL = x - g * dL;
+                bL[pL] = vL;
+                L[i] = dL + g * vL;
+                if (++pL >= lLen) pL = 0;
+            }
+            posL[s] = pL;
+
+            float* bR = base + offR[s];
+            const size_t rLen = lenR[s];
+            size_t pR = posR[s];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float x  = R[i];
+                const float dR = bR[pR];
+                const float vR = x - g * dR;
+                bR[pR] = vR;
+                R[i] = dR + g * vR;
+                if (++pR >= rLen) pR = 0;
+            }
+            posR[s] = pR;
         }
     }
 
@@ -349,7 +388,168 @@ public:
         outR = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
     }
 
+    // Procesamiento por bloque de 64 muestras en registros SIMD4 + Hermite 4-pt (preserva aire >10 kHz!)
+    inline void processBlock (const float* inLBuf, const float* inRBuf,
+                              float* outLBuf, float* outRBuf, int numSamples, bool freezeOn = false) noexcept
+    {
+        if (numSamples <= 0) return;
+
+        using F4 = Simd4::Float4;
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        const F4 twoPiV    = F4::set1 (twoPi);
+        const F4 hpCoeffV  = F4::set1 (hpCoeff);
+        const F4 dcCoeffV  = F4::set1 (dcCoeff);
+        const F4 holdGainV = F4::set1 (0.99985f);
+        const F4 normV     = F4::set1 (0.35355339059f);
+
+        const F4 inc0   = F4::load (lfoInc.data());
+        const F4 inc1   = F4::load (lfoInc.data() + 4);
+        const F4 baseD0 = F4::load (baseDelaySamples.data());
+        const F4 baseD1 = F4::load (baseDelaySamples.data() + 4);
+        const F4 gain0  = F4::load (lineGain.data());
+        const F4 gain1  = F4::load (lineGain.data() + 4);
+
+        F4 ph0  = F4::load (lfoPhase.data());
+        F4 ph1  = F4::load (lfoPhase.data() + 4);
+        F4 lp0  = F4::load (lpState.data());
+        F4 lp1  = F4::load (lpState.data() + 4);
+        F4 hp0  = F4::load (hpState.data());
+        F4 hp1  = F4::load (hpState.data() + 4);
+        F4 dcI0 = F4::load (dcIn.data());
+        F4 dcI1 = F4::load (dcIn.data() + 4);
+        F4 dcO0 = F4::load (dcOut.data());
+        F4 dcO1 = F4::load (dcOut.data() + 4);
+
+        float* basePtr = storage.data();
+        size_t wp = writePos;
+        float lSmFrz = smFreeze;
+        const float targetFrz = freezeOn ? 1.0f : 0.0f;
+        const float lFrzC = freezeCoeff;
+        const float lDamp = damp;
+        const float lModD = modDepthSamples;
+
+        alignas(16) float dArr[NumLines], sm1Arr[NumLines], s0Arr[NumLines], s1Arr[NumLines], s2Arr[NumLines], fracArr[NumLines];
+        alignas(16) float wrArr[NumLines], delArr[NumLines];
+
+        for (int n = 0; n < numSamples; ++n)
+        {
+            lSmFrz += lFrzC * (targetFrz - lSmFrz);
+            if (std::abs (targetFrz - lSmFrz) < 1.0e-5f) lSmFrz = targetFrz;
+
+            const float invFrz   = 1.0f - lSmFrz;
+            const float effDamp  = lDamp * invFrz;
+            const F4 dampV       = F4::set1 (effDamp);
+            const F4 oneMinDamp  = F4::set1 (1.0f - effDamp);
+            const F4 hpSubV      = F4::set1 (-0.30f * invFrz);
+            const F4 modDepthV   = F4::set1 (lModD * (1.0f - 0.55f * lSmFrz));
+            const F4 frzV        = F4::set1 (lSmFrz);
+            const F4 invFrzV     = F4::set1 (invFrz);
+
+            ph0 = F4::add (ph0, inc0);
+            ph1 = F4::add (ph1, inc1);
+            ph0 = F4::selectGe (ph0, twoPiV, F4::sub (ph0, twoPiV), ph0);
+            ph1 = F4::selectGe (ph1, twoPiV, F4::sub (ph1, twoPiV), ph1);
+
+            F4::fma (Simd4::fastSin4 (ph0), modDepthV, baseD0).store (dArr);
+            F4::fma (Simd4::fastSin4 (ph1), modDepthV, baseD1).store (dArr + 4);
+
+            for (size_t i = 0; i < NumLines; ++i)
+            {
+                const float d = std::max (2.0f, dArr[i]);
+                const auto dInt = static_cast<size_t> (d);
+                fracArr[i] = d - static_cast<float> (dInt);
+                const size_t m = lineMask[i];
+                const float* line = basePtr + lineOffset[i];
+                const size_t idx0  = (wp - dInt) & m;
+                const size_t idxM1 = (idx0 + 1) & m;
+                const size_t idx1  = (idx0 - 1) & m;
+                const size_t idx2  = (idx1 - 1) & m;
+                sm1Arr[i] = line[idxM1];
+                s0Arr[i]  = line[idx0];
+                s1Arr[i]  = line[idx1];
+                s2Arr[i]  = line[idx2];
+            }
+
+            const F4 samp0 = hermite4 (F4::load (sm1Arr),     F4::load (s0Arr),     F4::load (s1Arr),     F4::load (s2Arr),     F4::load (fracArr));
+            const F4 samp1 = hermite4 (F4::load (sm1Arr + 4), F4::load (s0Arr + 4), F4::load (s1Arr + 4), F4::load (s2Arr + 4), F4::load (fracArr + 4));
+
+            lp0 = F4::fma (samp0, oneMinDamp, F4::mul (lp0, dampV));
+            lp1 = F4::fma (samp1, oneMinDamp, F4::mul (lp1, dampV));
+
+            hp0 = F4::fma (hpCoeffV, F4::sub (lp0, hp0), hp0);
+            hp1 = F4::fma (hpCoeffV, F4::sub (lp1, hp1), hp1);
+
+            const F4 sh0 = F4::fma (hpSubV, hp0, lp0);
+            const F4 sh1 = F4::fma (hpSubV, hp1, lp1);
+
+            dcO0 = F4::fma (dcCoeffV, dcO0, F4::sub (sh0, dcI0));
+            dcO1 = F4::fma (dcCoeffV, dcO1, F4::sub (sh1, dcI1));
+            dcI0 = sh0;
+            dcI1 = sh1;
+
+            const F4 g0   = F4::fma (frzV, holdGainV, F4::mul (gain0, invFrzV));
+            const F4 g1   = F4::fma (frzV, holdGainV, F4::mul (gain1, invFrzV));
+            const F4 del0 = F4::mul (dcO0, g0);
+            const F4 del1 = F4::mul (dcO1, g1);
+
+            const F4 b0   = hadamard4 (del0);
+            const F4 b1   = hadamard4 (del1);
+            const F4 mix0 = F4::mul (F4::add (b0, b1), normV);
+            const F4 mix1 = F4::mul (F4::sub (b0, b1), normV);
+
+            const float sL = inLBuf[n] * 0.35f * invFrz;
+            const float sR = inRBuf[n] * 0.35f * invFrz;
+            F4::add (mix0, F4::set ( sL,  sR,  sR,  sL)).store (wrArr);
+            F4::add (mix1, F4::set (-sL, -sR, -sR, -sL)).store (wrArr + 4);
+
+            if (lSmFrz > 0.01f)
+            {
+                for (size_t i = 0; i < NumLines; ++i)
+                {
+                    float v = wrArr[i];
+                    if (std::abs (v) > 1.1f)
+                        v = CyberDspFast::fastTanh (v * 0.85f) / 0.85f;
+                    basePtr[lineOffset[i] + (wp & lineMask[i])] = v;
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i < NumLines; ++i)
+                    basePtr[lineOffset[i] + (wp & lineMask[i])] = wrArr[i];
+            }
+
+            ++wp;
+
+            del0.store (delArr);
+            del1.store (delArr + 4);
+            outLBuf[n] = 0.32f * (delArr[0] - delArr[3] + delArr[5] - delArr[6]);
+            outRBuf[n] = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
+        }
+
+        ph0.store  (lfoPhase.data()); ph1.store  (lfoPhase.data() + 4);
+        lp0.store  (lpState.data());  lp1.store  (lpState.data() + 4);
+        hp0.store  (hpState.data());  hp1.store  (hpState.data() + 4);
+        dcI0.store (dcIn.data());     dcI1.store (dcIn.data() + 4);
+        dcO0.store (dcOut.data());    dcO1.store (dcOut.data() + 4);
+        writePos = wp;
+        smFreeze = lSmFrz;
+    }
+
 private:
+    static inline Simd4::Float4 hermite4 (Simd4::Float4 ym1, Simd4::Float4 y0,
+                                          Simd4::Float4 y1,  Simd4::Float4 y2,
+                                          Simd4::Float4 t) noexcept
+    {
+        using F4 = Simd4::Float4;
+        const F4 half = F4::set1 (0.5f);
+        const F4 c1   = F4::mul (half, F4::sub (y1, ym1));
+        const F4 c2   = F4::sub (F4::fma (F4::set1 (2.0f), y1, F4::sub (ym1, F4::mul (F4::set1 (2.5f), y0))),
+                                 F4::mul (half, y2));
+        const F4 c3   = F4::fma (F4::set1 (1.5f), F4::sub (y0, y1),
+                                 F4::mul (half, F4::sub (y2, ym1)));
+        return F4::fma (F4::fma (F4::fma (c3, t, c2), t, c1), t, y0);
+    }
+
     static inline Simd4::Float4 hadamard4 (Simd4::Float4 x) noexcept
     {
         using F4 = Simd4::Float4;
@@ -509,6 +709,155 @@ private:
     float seedPhaseL = 0.0f, seedPhaseR = 0.50f;
     float phaseL = 0.0f, phaseR = 0.50f;
     std::vector<float> storage;
+};
+
+//==============================================================================
+// PhaseLockedCyberMicroShift (Single-Tap-Active H3000-style para FAR L/R!)
+// - 99% del tiempo lee 1 solo puntero Hermite limpio (0 granulacion, mitad CPU)
+// - Empalme sincronizado por fase (~1 vez cada 3-5 s) + ventana Hann constante!
+//==============================================================================
+class PhaseLockedCyberMicroShift
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const float fs = static_cast<float> (sr);
+        const size_t needed = std::max<size_t> (2048, static_cast<size_t> (sr * 0.090) + 64);
+        bufSize = 1;
+        while (bufSize < needed) bufSize <<= 1;
+        mask = bufSize - 1;
+        storage.assign (bufSize * 2, 0.0f);
+        sweepSamps = 0.018f * fs;
+        baseLo     = 0.0040f * fs;
+        xfadeInc   = 1.0f / std::max (64.0f, 0.018f * fs);
+        reset();
+    }
+
+    void reset()
+    {
+        std::fill (storage.begin(), storage.end(), 0.0f);
+        writePos = 0;
+        vL.reset();
+        vR.reset();
+    }
+
+    inline void processStereoSample (float inL, float inR,
+                                     float ratioL, float ratioR,
+                                     float& outL, float& outR) noexcept
+    {
+        float* bufL = storage.data();
+        float* bufR = bufL + bufSize;
+        bufL[writePos] = inL;
+        bufR[writePos] = inR;
+
+        const float fs = static_cast<float> (sr);
+        outL = stepVoice (vL, bufL, ratioL, fs);
+        outR = stepVoice (vR, bufR, ratioR, fs);
+
+        writePos = (writePos + 1) & mask;
+    }
+
+private:
+    struct Voice
+    {
+        float dAct = 0.0f, dNxt = 0.0f, xf = 0.0f;
+        bool xfading = false, init = false;
+        void reset() noexcept { dAct = dNxt = xf = 0.0f; xfading = false; init = false; }
+    };
+
+    inline float findLockedDelay (const float* buf, float refD, float targetCenter, float fs) const noexcept
+    {
+        const float maxD = static_cast<float> (bufSize - 24);
+        const int halfS = std::max (8, static_cast<int> (0.0045f * fs));
+        float refPat[8];
+        const size_t refBase = (writePos - static_cast<size_t> (std::clamp (refD, 4.0f, maxD))) & mask;
+        for (int k = 0; k < 8; ++k)
+            refPat[k] = buf[(refBase - static_cast<size_t> (k * 2)) & mask];
+
+        float bestD = std::clamp (targetCenter, 4.0f, maxD);
+        float bestE = 1.0e30f;
+        for (int off = -halfS; off <= halfS; off += 2)
+        {
+            const float cand = std::clamp (targetCenter + static_cast<float> (off), 4.0f, maxD);
+            const size_t cBase = (writePos - static_cast<size_t> (cand)) & mask;
+            float err = 0.0f;
+            for (int k = 0; k < 8; ++k)
+            {
+                const float df = buf[(cBase - static_cast<size_t> (k * 2)) & mask] - refPat[k];
+                err += df * df;
+            }
+            if (err < bestE) { bestE = err; bestD = cand; }
+        }
+        return bestD;
+    }
+
+    inline float stepVoice (Voice& v, const float* buf, float ratio, float fs) const noexcept
+    {
+        const float maxD = static_cast<float> (bufSize - 10);
+        const float rate = 1.0f - ratio;
+        const float loD  = baseLo;
+        const float hiD  = std::min (loD + sweepSamps, maxD - 4.0f);
+
+        if (! v.init)
+        {
+            v.dAct = (rate < 0.0f) ? hiD : loD;
+            v.dNxt = v.dAct;
+            v.xfading = false;
+            v.xf = 0.0f;
+            v.init = true;
+        }
+
+        if (! v.xfading)
+        {
+            const bool need = (rate < 0.0f) ? (v.dAct <= loD) : (v.dAct >= hiD);
+            if (need)
+            {
+                v.dNxt = findLockedDelay (buf, v.dAct, (rate < 0.0f) ? hiD : loD, fs);
+                v.xf = 0.0f;
+                v.xfading = true;
+            }
+        }
+
+        v.dAct = std::clamp (v.dAct + rate, 2.0f, maxD);
+        if (! v.xfading)
+            return readHermite (buf, v.dAct);
+
+        v.dNxt = std::clamp (v.dNxt + rate, 2.0f, maxD);
+        v.xf += xfadeInc;
+        const float u = std::min (1.0f, v.xf);
+        const float wNxt = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * u);
+        const float out  = readHermite (buf, v.dAct) * (1.0f - wNxt) + readHermite (buf, v.dNxt) * wNxt;
+        if (v.xf >= 1.0f)
+        {
+            v.dAct = v.dNxt;
+            v.xfading = false;
+            v.xf = 0.0f;
+        }
+        return out;
+    }
+
+    inline float readHermite (const float* buf, float d) const noexcept
+    {
+        const float dc = std::clamp (d, 2.0f, static_cast<float> (bufSize - 5));
+        const auto di = static_cast<size_t> (dc);
+        const float t = dc - static_cast<float> (di);
+        const size_t i0  = (writePos - di) & mask;
+        const size_t im1 = (i0 + 1) & mask;
+        const size_t i1  = (i0 - 1) & mask;
+        const size_t i2  = (i1 - 1) & mask;
+        const float ym1 = buf[im1], y0 = buf[i0], y1 = buf[i1], y2 = buf[i2];
+        const float c1 = 0.5f * (y1 - ym1);
+        const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+        const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+        return ((c3 * t + c2) * t + c1) * t + y0;
+    }
+
+    double sr = 44100.0;
+    size_t bufSize = 4096, mask = 4095, writePos = 0;
+    float sweepSamps = 864.0f, baseLo = 192.0f, xfadeInc = 0.0012f;
+    std::vector<float> storage;
+    Voice vL, vR;
 };
 
 //==============================================================================
@@ -926,11 +1275,11 @@ public:
         duckAtk = 1.0f - std::exp (-1.0f / (0.005f * fs));
         duckRel = 1.0f - std::exp (-1.0f / (0.140f * fs));
 
-        juce::dsp::ProcessSpec spec;
-        spec.sampleRate = sr;
-        spec.maximumBlockSize = static_cast<juce::uint32> (maxBlockSize);
-        spec.numChannels = 2;
-        customConvolver.prepare (spec);
+        convolverSpec.sampleRate = sr;
+        convolverSpec.maximumBlockSize = static_cast<juce::uint32> (maxBlockSize);
+        convolverSpec.numChannels = 2;
+        if (customConvolver != nullptr)
+            customConvolver->prepare (convolverSpec);
 
         wasActive = false;
         lastModeIdx = -1;
@@ -961,7 +1310,7 @@ public:
         modLfoPhase = 0.0f;
         smUnderworld = 0.0f;
         underworldInit = false;
-        customConvolver.reset();
+        if (customConvolver != nullptr) customConvolver->reset();
         smDelaySamps = 0.0f;
         delayInit = false;
         grainPhaseL = 0.0f; grainPhaseR = 0.50f;
@@ -973,11 +1322,18 @@ public:
     void loadCustomIR (const juce::File& file)
     {
         if (! file.existsAsFile()) return;
-        customConvolver.loadImpulseResponse (file,
-                                             juce::dsp::Convolution::Stereo::yes,
-                                             juce::dsp::Convolution::Trim::yes,
-                                             0);
-        customIRLoaded.store (true);
+        if (customConvolver == nullptr)
+        {
+            auto conv = std::make_unique<juce::dsp::Convolution>();
+            if (convolverSpec.sampleRate > 0.0 && convolverSpec.maximumBlockSize > 0)
+                conv->prepare (convolverSpec);
+            customConvolver = std::move (conv);
+        }
+        customConvolver->loadImpulseResponse (file,
+                                              juce::dsp::Convolution::Stereo::yes,
+                                              juce::dsp::Convolution::Trim::yes,
+                                              0);
+        customIRLoaded.store (true, std::memory_order_release);
         loadedIRName = file.getFileNameWithoutExtension();
     }
 
@@ -1340,13 +1696,13 @@ public:
         else // 4: CUSTOM WAV IR
         {
             lastModeIdx = 4;
-            if (customIRLoaded.load())
+            if (customIRLoaded.load (std::memory_order_acquire) && customConvolver != nullptr)
             {
                 std::memcpy (sL, fL, static_cast<size_t> (numSamples) * sizeof (float));
                 std::memcpy (sR, fR, static_cast<size_t> (numSamples) * sizeof (float));
                 juce::dsp::AudioBlock<float> block (scratchBuffer.getArrayOfWritePointers(), 2, static_cast<size_t> (numSamples));
                 juce::dsp::ProcessContextReplacing<float> ctx (block);
-                customConvolver.process (ctx);
+                customConvolver->process (ctx);
             }
             else
             {
@@ -1462,7 +1818,8 @@ private:
     int lastModeIdx = -1;
     float lastFdnDecay = -1.0f;
 
-    juce::dsp::Convolution customConvolver;
+    juce::dsp::ProcessSpec convolverSpec { 44100.0, 512u, 2u };
+    std::unique_ptr<juce::dsp::Convolution> customConvolver;
     std::atomic<bool> customIRLoaded { false };
     juce::String loadedIRName { "No IR Loaded" };
 };
@@ -1571,7 +1928,7 @@ public:
         slapLpf.prepare     (sr); slapLpf.setLowPass     (4800.0f, 0.72f);
 
         // Stands 3 & 4: MicroShift Anti-Comb-Filtering (~32 KB) + Reverse Engine
-        farMicroShift.prepare (sr, 38.0f, 0.0f, 0.50f);
+        farMicroShift.prepare (sr);
         farReverse.prepare (sr);
 
         // Rack derecho Glitch & Shimmer
@@ -1946,11 +2303,39 @@ public:
         alignas(16) float mainBufL[kChunk], mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk],  ambBufR[kChunk];
         alignas(16) float subBufL[kChunk],  subBufR[kChunk];
+        alignas(16) float fdnInBufL[kChunk],  fdnInBufR[kChunk];
+        alignas(16) float fdnOutBufL[kChunk], fdnOutBufR[kChunk];
         alignas(16) float dryRefBuf[kChunk], normBuf[kChunk];
+
+        const bool isMonoSrcFold = ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6);
 
         for (int offset = 0; offset < numSamples; offset += kChunk)
         {
             const int chunk = std::min (kChunk, numSamples - offset);
+
+            // Fase 1: Preparar senal fuente y correr Difusor + FDN SIMD en bloque de 64 muestras (100% registros CPU!)
+            if (needRoomFdn)
+            {
+                for (int k = 0; k < chunk; ++k)
+                {
+                    const float dL = left[offset + k];
+                    const float dR = right[offset + k];
+                    if (isMonoSrcFold)
+                        fdnInBufL[k] = fdnInBufR[k] = 0.5f * (dL + dR);
+                    else
+                    {
+                        fdnInBufL[k] = dL;
+                        fdnInBufR[k] = dR;
+                    }
+                }
+                roomDiffuser.processStereoBlock (fdnInBufL, fdnInBufR, chunk, roomDiffAmt);
+                roomFdn.processBlock (fdnInBufL, fdnInBufR, fdnOutBufL, fdnOutBufR, chunk, doFreeze);
+            }
+            else
+            {
+                std::memset (fdnOutBufL, 0, static_cast<size_t> (chunk) * sizeof (float));
+                std::memset (fdnOutBufR, 0, static_cast<size_t> (chunk) * sizeof (float));
+            }
 
             for (int k = 0; k < chunk; ++k)
             {
@@ -2012,17 +2397,9 @@ public:
                     farMicroShift.processStereoSample (rawFarL, rawFarR, farMicroRatioL, farMicroRatioR, msFarL, msFarR);
                 }
 
-                float fdnL = 0.0f, fdnR = 0.0f;
+                const float fdnL = fdnOutBufL[k];
+                const float fdnR = fdnOutBufR[k];
                 const float ceilW = underworld ? 0.30f : 0.07f;
-
-                if (needRoomFdn)
-                {
-                    // FDN alimentado directamente de fuente limpia + difusor de 4 etapas (independiente de la posicion de 2/3/4)
-                    float fdnInL = srcL;
-                    float fdnInR = srcR;
-                    roomDiffuser.processStereo (fdnInL, fdnInR, roomDiffAmt);
-                    roomFdn.processStereo (fdnInL, fdnInR, fdnL, fdnR, doFreeze);
-                }
 
                 float mL = 0.0f, mR = 0.0f;
                 float aL = 0.0f, aR = 0.0f;
@@ -2489,7 +2866,8 @@ private:
     CyberAllPass1 farRDecor1, farRDecor2, farRDecor3;
     CyberStereoDiffuserN<4> roomDiffuser;
     CyberHadamardFDN roomFdn;
-    DualTapPitchShifter harmShifter, farMicroShift;
+    DualTapPitchShifter harmShifter;
+    PhaseLockedCyberMicroShift farMicroShift;
     CyberChorus4Voice cyberChorus;
     StereoBiquad harmSubLpf, harmHiHpf, slapLpf;
     DualReverseStandEngine farReverse;
